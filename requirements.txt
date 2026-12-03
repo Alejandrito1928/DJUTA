@@ -1,0 +1,14 @@
+# DJUTA - Fase 0: Cimientos, Base de Datos SQLite 3 STRICT e Importadores
+# Requiere Python >= 3.12 (con SQLite >= 3.37 para tablas STRICT y WAL).
+# Cero dependencias de terceros en Fase 0 (100% librería estándar).
+
+# Dependencias previstas para fases posteriores (NO instalar en Fase 0):
+# fastapi>=0.115
+# uvicorn>=0.32
+# python-mpv>=1.0
+# mutagen>=1.47
+# xxhash>=3.5
+# librosa>=0.10
+# faster-whisper>=1.1
+# sounddevice>=0.5
+# jiwer>=3.0

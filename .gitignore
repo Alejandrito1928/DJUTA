@@ -1,0 +1,24 @@
+# Datos vivos, biblioteca y base de datos local (aislados de Git y Obsidian)
+data/
+library/
+*.db
+*.db-wal
+*.db-shm
+
+# Audio y grabaciones binarias
+*.opus
+*.flac
+*.wav
+
+# Entorno y secretos locales
+.env
+.venv/
+
+# Cachés de Python y herramientas
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Exportaciones generadas para Obsidian (fuera de Git)
+exports_obsidian/*.md
