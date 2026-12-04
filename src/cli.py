@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import socket
 import sys
 from pathlib import Path
 
+from src.analytics.audio_analyzer import analyze_pending_tracks
 from src.core.config import load_config
 from src.core.db import check_db, get_connection, init_db
 from src.importers.exclusions import (
@@ -13,6 +15,7 @@ from src.importers.exclusions import (
     set_artist_excluded,
     tag_tracks_for_exclusion,
 )
+from src.importers.local_scanner import scan_library
 from src.importers.pano_importer import import_pano_file
 from src.importers.spotify_importer import (
     ImportResult,
@@ -42,7 +45,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="djuta",
-        description="DJUTA CLI (Fase 0: Base de datos STRICT, semilla sintética e importadores).",
+        description="DJUTA CLI (Fase 0-2: Base de datos STRICT, escáner local, cerebro musical y servidor DJUTA.FM).",
         parents=[common],
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -132,7 +135,107 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Aplica la regla también a play_events ya existentes.",
     )
 
+    p_scan = sub.add_parser(
+        "scan-library",
+        parents=[common],
+        help="Escanea recursivamente MEDIA_ROOT (o una subcarpeta) extrayendo metadatos, carátulas, LRC y macro-géneros.",
+    )
+    p_scan.add_argument(
+        "--root",
+        default=None,
+        help="Carpeta raíz o subcarpeta dentro de MEDIA_ROOT a escanear (por defecto MEDIA_ROOT).",
+    )
+    p_scan.add_argument(
+        "--covers-dir",
+        default=None,
+        help="Carpeta destino para miniaturas WebP deduplicadas (por defecto data/covers).",
+    )
+    scan_analysis_group = p_scan.add_mutually_exclusive_group()
+    scan_analysis_group.add_argument(
+        "--analyze-audio",
+        action="store_true",
+        help="Ejecuta también análisis CPU de BPM y clave Camelot sobre pistas nuevas/pendientes.",
+    )
+    scan_analysis_group.add_argument(
+        "--skip-analysis",
+        action="store_true",
+        help="Solo indexa archivos y metadatos sin análisis acústico pesado (comportamiento por defecto).",
+    )
+
+    p_analyze = sub.add_parser(
+        "analyze-audio",
+        parents=[common],
+        help="Calcula en CPU (0 MB VRAM) BPM y clave Camelot Krumhansl-Schmuckler de forma incremental.",
+    )
+    p_analyze.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Máximo de pistas pendientes a analizar en esta ejecución.",
+    )
+    p_analyze.add_argument(
+        "--force",
+        action="store_true",
+        help="Recalcula incluso pistas que ya tienen BPM y Camelot.",
+    )
+    p_analyze.add_argument(
+        "--root",
+        default=None,
+        help="Ruta base MEDIA_ROOT desde la cual resolver relative_posix_path.",
+    )
+
+    sub.add_parser(
+        "library-stats",
+        parents=[common],
+        help="Muestra estadísticas de pistas escaneadas, códecs, portadas, BPM/Camelot, LRC y macro-géneros.",
+    )
+
+    p_serve = sub.add_parser(
+        "serve",
+        parents=[common],
+        help="Arranca el servidor web local FastAPI de DJUTA.FM (PC y móvil LAN).",
+    )
+    p_serve.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Dirección de escucha (por defecto 127.0.0.1).",
+    )
+    p_serve.add_argument(
+        "--port",
+        type=int,
+        default=8420,
+        help="Puerto HTTP local (por defecto 8420).",
+    )
+    p_serve.add_argument(
+        "--lan",
+        action="store_true",
+        help="Habilita acceso en red local Wi-Fi (escucha en 0.0.0.0).",
+    )
+    p_serve.add_argument(
+        "--root",
+        default=None,
+        help="Carpeta MEDIA_ROOT personalizada.",
+    )
+    p_serve.add_argument(
+        "--covers-dir",
+        default=None,
+        help="Carpeta de miniaturas de carátulas (por defecto data/covers).",
+    )
+
     return parser
+
+
+def _detect_lan_ip() -> str | None:
+    """Obtiene la IP LAN local sin enviar paquetes por red."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("10.255.255.255", 1))
+        ip = str(sock.getsockname()[0])
+        return ip if ip and not ip.startswith("127.") else None
+    except OSError:
+        return None
+    finally:
+        sock.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -169,6 +272,32 @@ def main(argv: list[str] | None = None) -> int:
         created = generate_synthetic_dataset(Path(args.out))
         for key, path in created.items():
             print(f"  {key}: {path}")
+        return 0
+
+    if args.command == "serve":
+        import uvicorn
+        from src.web.app import create_app
+
+        media_override = args.root if args.root else None
+        covers_override = args.covers_dir if args.covers_dir else None
+        serve_cfg = load_config(
+            db_path_override=db_override,
+            media_root_override=media_override,
+            covers_dir_override=covers_override,
+        )
+        bind_host = "0.0.0.0" if args.lan else str(args.host)
+        app = create_app(serve_cfg, init_database=True)
+
+        print(f"DJUTA.FM listo en http://127.0.0.1:{args.port}")
+        if bind_host == "0.0.0.0":
+            lan_ip = _detect_lan_ip()
+            if lan_ip:
+                print(f"Acceso LAN (móvil Wi-Fi): http://{lan_ip}:{args.port}")
+        print(f"  BD         : {serve_cfg.db_path}")
+        print(f"  MEDIA_ROOT : {serve_cfg.media_root}")
+        print(f"  Carátulas  : {serve_cfg.covers_dir}")
+
+        uvicorn.run(app, host=bind_host, port=int(args.port), log_level="info")
         return 0
 
     init_db(cfg.db_path, cfg.schema_path)
@@ -236,6 +365,155 @@ def main(argv: list[str] | None = None) -> int:
                     apply_retroactively=args.retroactive,
                 )
             print(f"Regla guardada (rule_id={rule_id})")
+            return 0
+
+        if args.command == "scan-library":
+            media_root = cfg.media_root.resolve()
+            if args.root:
+                candidate = Path(args.root)
+                target_root = (
+                    candidate.resolve()
+                    if candidate.is_absolute()
+                    else (cfg.project_root / candidate).resolve()
+                )
+                try:
+                    target_root.relative_to(media_root)
+                    scan_root = target_root
+                except ValueError:
+                    media_root = target_root
+                    scan_root = target_root
+            else:
+                scan_root = media_root
+
+            if args.covers_dir:
+                c_path = Path(args.covers_dir)
+                covers_dir = (
+                    c_path.resolve()
+                    if c_path.is_absolute()
+                    else (cfg.project_root / c_path).resolve()
+                )
+            else:
+                covers_dir = cfg.covers_dir
+
+            res = scan_library(
+                con,
+                media_root=media_root,
+                scan_root=scan_root,
+                covers_dir=covers_dir,
+                analyze_audio=bool(args.analyze_audio and not args.skip_analysis),
+            )
+            print(
+                f"SCAN OK | root={res.scan_root} | descubiertos={res.files_discovered} "
+                f"| insertados={res.files_inserted} | actualizados={res.files_updated} "
+                f"| movidos={res.files_moved} | sin_cambios={res.files_unchanged} "
+                f"| no_disponibles={res.files_marked_unavailable} | fallos={res.files_failed} "
+                f"| portadas={res.covers_processed} | lrc={res.lrc_linked}"
+            )
+            if res.analysis_batch is not None:
+                ab = res.analysis_batch
+                print(
+                    f"ANALISIS OK | cola={ab.tracks_queued} | analizados={ab.tracks_analyzed} "
+                    f"| fallos={ab.tracks_failed}"
+                )
+            return 0
+
+        if args.command == "analyze-audio":
+            if args.root:
+                r_path = Path(args.root)
+                media_root = (
+                    r_path.resolve()
+                    if r_path.is_absolute()
+                    else (cfg.project_root / r_path).resolve()
+                )
+            else:
+                media_root = cfg.media_root.resolve()
+
+            ab = analyze_pending_tracks(
+                con,
+                media_root,
+                limit=args.limit,
+                force=bool(args.force),
+            )
+            print(
+                f"ANALISIS CPU OK | cola={ab.tracks_queued} | analizados={ab.tracks_analyzed} "
+                f"| fallos={ab.tracks_failed}"
+            )
+            return 0
+
+        if args.command == "library-stats":
+            total_files = int(con.execute("SELECT COUNT(*) FROM audio_files;").fetchone()[0])
+            avail_files = int(
+                con.execute("SELECT COUNT(*) FROM audio_files WHERE is_available = 1;").fetchone()[0]
+            )
+            unavail_files = total_files - avail_files
+            local_tracks = int(
+                con.execute(
+                    "SELECT COUNT(DISTINCT track_id) FROM audio_files WHERE is_available = 1;"
+                ).fetchone()[0]
+            )
+            tracks_with_cover = int(
+                con.execute("SELECT COUNT(*) FROM tracks WHERE cover_hash IS NOT NULL;").fetchone()[0]
+            )
+            cover_count = int(con.execute("SELECT COUNT(*) FROM cover_artworks;").fetchone()[0])
+            tracks_with_bpm = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM track_audio_features WHERE bpm IS NOT NULL;"
+                ).fetchone()[0]
+            )
+            tracks_with_camelot = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM track_audio_features WHERE camelot_code IS NOT NULL;"
+                ).fetchone()[0]
+            )
+            files_with_lrc = int(
+                con.execute(
+                    "SELECT COUNT(*) FROM audio_files WHERE lrc_rel_posix_path IS NOT NULL AND is_available = 1;"
+                ).fetchone()[0]
+            )
+            tracks_with_lyrics = int(
+                con.execute("SELECT COUNT(DISTINCT track_id) FROM track_lyrics;").fetchone()[0]
+            )
+            codec_rows = con.execute(
+                """
+                SELECT codec, storage_tier, COUNT(*) AS cnt
+                FROM audio_files
+                WHERE is_available = 1
+                GROUP BY codec, storage_tier
+                ORDER BY cnt DESC, codec ASC;
+                """
+            ).fetchall()
+            macro_rows = con.execute(
+                """
+                SELECT COALESCE(mg.macro_genre_slug, 'sin_clasificar') AS slug, COUNT(*) AS cnt
+                FROM tracks t
+                LEFT JOIN macro_genres mg ON mg.macro_genre_slug = t.macro_genre_slug
+                GROUP BY slug
+                ORDER BY cnt DESC, slug ASC;
+                """
+            ).fetchall()
+
+            print("DJUTA Library Stats")
+            print(
+                f"  Archivos locales : {avail_files} disponibles / {unavail_files} no disponibles "
+                f"(tracks locales únicos={local_tracks})"
+            )
+            codecs_str = ", ".join(
+                f"{r['codec']}[{r['storage_tier']}]={r['cnt']}" for r in codec_rows
+            ) or "ninguno"
+            print(f"  Códecs / Tier    : {codecs_str}")
+            print(
+                f"  Portadas/Paletas : {tracks_with_cover} tracks con portada "
+                f"(carátulas únicas={cover_count})"
+            )
+            print(
+                f"  Audio Brain      : {tracks_with_bpm} con BPM, {tracks_with_camelot} con Camelot"
+            )
+            print(
+                f"  Letras / .lrc    : {files_with_lrc} archivos con .lrc hermano, "
+                f"{tracks_with_lyrics} tracks en track_lyrics"
+            )
+            macro_str = ", ".join(f"{r['slug']}={r['cnt']}" for r in macro_rows) or "ninguno"
+            print(f"  Macro-géneros    : {macro_str}")
             return 0
     finally:
         con.close()

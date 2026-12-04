@@ -12,9 +12,13 @@ MIN_SQLITE_VERSION = (3, 37, 0)
 
 AUDITED_COUNT_TABLES: tuple[str, ...] = (
     "camelot_keys",
+    "macro_genres",
+    "cover_artworks",
     "artists",
     "albums",
     "tracks",
+    "audio_files",
+    "track_audio_features",
     "track_external_ids",
     "devices",
     "import_batches",
@@ -47,6 +51,76 @@ def get_connection(db_path: Path | str) -> sqlite3.Connection:
     return con
 
 
+def _existing_tables(con: sqlite3.Connection) -> set[str]:
+    rows = con.execute("PRAGMA table_list;").fetchall()
+    return {str(r[1]) for r in rows if str(r[2]) == "table" and not str(r[1]).startswith("sqlite_")}
+
+
+def _existing_columns(con: sqlite3.Connection, table_name: str) -> set[str]:
+    rows = con.execute(f"PRAGMA table_info({table_name});").fetchall()
+    return {str(r[1]) for r in rows}
+
+
+def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
+    """Aplica migraciones aditivas seguras sobre bases de Fase 0 antes del DDL completo."""
+    tables = _existing_tables(con)
+    if not tables:
+        return
+
+    # 1. Asegurar tablas STRICT referenciadas por nuevas FK antes de ALTER TABLE
+    con.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS cover_artworks (
+            cover_hash              TEXT PRIMARY KEY,
+            thumb_rel_path          TEXT NOT NULL UNIQUE,
+            width_px                INTEGER NOT NULL CHECK (width_px > 0),
+            height_px               INTEGER NOT NULL CHECK (height_px > 0),
+            dominant_hex            TEXT NOT NULL CHECK (length(dominant_hex) = 7 AND substr(dominant_hex, 1, 1) = '#'),
+            accent_hex              TEXT NOT NULL CHECK (length(accent_hex) = 7 AND substr(accent_hex, 1, 1) = '#'),
+            bg_dark_hex             TEXT NOT NULL CHECK (length(bg_dark_hex) = 7 AND substr(bg_dark_hex, 1, 1) = '#'),
+            text_contrast_hex       TEXT NOT NULL CHECK (length(text_contrast_hex) = 7 AND substr(text_contrast_hex, 1, 1) = '#'),
+            created_at_utc          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        ) STRICT;
+
+        CREATE TABLE IF NOT EXISTS macro_genres (
+            macro_genre_slug        TEXT PRIMARY KEY,
+            display_name            TEXT NOT NULL UNIQUE,
+            is_study_background     INTEGER NOT NULL DEFAULT 0 CHECK (is_study_background IN (0, 1)),
+            sort_order              INTEGER NOT NULL DEFAULT 100,
+            created_at_utc          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+        ) STRICT;
+        """
+    )
+
+    # 2. Migraciones aditivas por tabla usando PRAGMA table_info
+    column_migrations: dict[str, tuple[tuple[str, str], ...]] = {
+        "albums": (
+            ("cover_hash", "TEXT REFERENCES cover_artworks(cover_hash) ON DELETE SET NULL"),
+        ),
+        "tracks": (
+            ("cover_hash", "TEXT REFERENCES cover_artworks(cover_hash) ON DELETE SET NULL"),
+            ("macro_genre_slug", "TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL"),
+        ),
+        "genres": (
+            ("macro_genre_slug", "TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL"),
+        ),
+        "audio_files": (
+            ("normalized_gain_db", "REAL"),
+            ("lrc_rel_posix_path", "TEXT"),
+            ("file_mtime_ns", "INTEGER"),
+            ("is_available", "INTEGER NOT NULL DEFAULT 1 CHECK (is_available IN (0, 1))"),
+        ),
+    }
+
+    for table_name, columns in column_migrations.items():
+        if table_name not in tables:
+            continue
+        present = _existing_columns(con, table_name)
+        for col_name, col_ddl in columns:
+            if col_name not in present:
+                con.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl};")
+
+
 def init_db(db_path: Path, schema_path: Path | None = None) -> Path:
     """Inicializa o migra de forma idempotente djuta.db sin borrar datos existentes."""
     resolved_schema = (schema_path or default_schema_path()).resolve()
@@ -59,6 +133,7 @@ def init_db(db_path: Path, schema_path: Path | None = None) -> Path:
     ddl_sql = resolved_schema.read_text(encoding="utf-8")
     con = get_connection(db_path)
     try:
+        _apply_idempotent_migrations(con)
         con.executescript(ddl_sql)
         con.execute("PRAGMA foreign_keys = ON;")
         con.commit()

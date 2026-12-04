@@ -1,0 +1,474 @@
+"""Rutas REST y streaming seguro HTTP Range para DJUTA.FM (Fase 2)."""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any, Iterator, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from pydantic import BaseModel, Field
+
+from src.core.config import DjutaConfig
+from src.core.db import get_connection
+from src.importers.local_scanner import SUPPORTED_AUDIO_EXTENSIONS
+from src.player.audio_engine import (
+    compute_effective_gain,
+    get_active_eq_profile,
+    get_eq_profile_by_slug,
+    list_eq_profiles,
+    set_active_eq_profile,
+)
+from src.web import repository
+from src.web.security import PathTraversalError, resolve_safe_subpath
+
+router = APIRouter(prefix="/api", tags=["djuta-phase2"])
+
+ALLOWED_AUDIO_EXTENSIONS: frozenset[str] = SUPPORTED_AUDIO_EXTENSIONS | frozenset({".ogg", ".wav"})
+ALLOWED_COVER_EXTENSIONS: frozenset[str] = frozenset({".webp", ".jpg", ".jpeg", ".png"})
+
+AUDIO_MIME_TYPES: dict[str, str] = {
+    ".opus": "audio/ogg",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".mp3": "audio/mpeg",
+    ".m4a": "audio/mp4",
+    ".wav": "audio/wav",
+}
+
+COVER_MIME_TYPES: dict[str, str] = {
+    ".webp": "image/webp",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+}
+
+_SHA256_HEX_RE = re.compile(r"^[a-fA-F0-9]{64}$")
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_STREAM_CHUNK_SIZE = 65536
+
+
+class ActiveEqRequest(BaseModel):
+    """Petición para activar un perfil AutoEQ en SQLite."""
+
+    profile_slug: str = Field(..., min_length=1, max_length=120)
+
+
+class PlayEventCreate(BaseModel):
+    """Payload de telemetría de reproducción desde DJUTA.FM."""
+
+    track_id: int = Field(..., gt=0)
+    audio_file_id: int | None = Field(default=None, gt=0)
+    ms_played: int = Field(..., ge=0)
+    played_at_utc: str | None = None
+    local_tz_offset_min: int | None = Field(default=None, ge=-720, le=840)
+    track_duration_ms_snapshot: int | None = Field(default=None, gt=0)
+    listening_mode: Literal["normal", "study_bg", "sleep", "vocal_practice"] | None = None
+    telemetry_source: Literal["djuta_pc", "djuta_pwa"] = "djuta_pc"
+    device_slug: str | None = Field(default=None, max_length=80)
+    device_name: str | None = Field(default=None, max_length=120)
+    reason_start: str | None = Field(default=None, max_length=40)
+    reason_end: str | None = Field(default=None, max_length=40)
+    is_skipped: bool = False
+    is_shuffle: bool = False
+    is_offline: bool = True
+
+
+def _get_config(request: Request) -> DjutaConfig:
+    return request.app.state.djuta_config
+
+
+def _get_db(request: Request) -> Iterator[sqlite3.Connection]:
+    cfg = _get_config(request)
+    con = get_connection(cfg.db_path)
+    try:
+        yield con
+    finally:
+        con.close()
+
+
+def _iter_file_range(file_path: Path, start: int, end: int) -> Iterator[bytes]:
+    remaining = end - start + 1
+    with file_path.open("rb") as fh:
+        fh.seek(start)
+        while remaining > 0:
+            chunk = fh.read(min(_STREAM_CHUNK_SIZE, remaining))
+            if not chunk:
+                break
+            remaining -= len(chunk)
+            yield chunk
+
+
+def _stream_file_with_range(
+    file_path: Path,
+    media_type: str,
+    range_header: str | None,
+) -> Response:
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="Archivo de audio no encontrado.")
+
+    file_size = file_path.stat().st_size
+    if file_size <= 0:
+        raise HTTPException(status_code=404, detail="Archivo de audio vacío.")
+
+    if not range_header:
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(file_size),
+        }
+        return StreamingResponse(
+            _iter_file_range(file_path, 0, file_size - 1),
+            status_code=200,
+            media_type=media_type,
+            headers=headers,
+        )
+
+    match = _RANGE_RE.match(range_header.strip())
+    if not match:
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+
+    start_str, end_str = match.group(1), match.group(2)
+    if not start_str and not end_str:
+        return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+
+    if not start_str:
+        suffix_len = int(end_str)
+        if suffix_len <= 0:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+        start = max(0, file_size - suffix_len)
+        end = file_size - 1
+    else:
+        start = int(start_str)
+        end = int(end_str) if end_str else file_size - 1
+        if start >= file_size or end < start:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+        end = min(end, file_size - 1)
+
+    content_length = end - start + 1
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Range": f"bytes {start}-{end}/{file_size}",
+        "Content-Length": str(content_length),
+    }
+    return StreamingResponse(
+        _iter_file_range(file_path, start, end),
+        status_code=206,
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+def _normalize_cover_filename(cover_ref: str) -> str:
+    clean = cover_ref.strip()
+    if _SHA256_HEX_RE.match(clean):
+        return f"{clean.lower()}.webp"
+    return clean
+
+
+@router.get("/health")
+def api_health(
+    request: Request,
+    con: sqlite3.Connection = Depends(_get_db),
+) -> dict[str, Any]:
+    """Estado del servidor local, EQ activo y resumen de biblioteca."""
+    cfg = _get_config(request)
+    active_eq = get_active_eq_profile(con)
+    summary = repository.get_library_summary(con)
+    return {
+        "status": "ok",
+        "app": "DJUTA.FM",
+        "phase": 2,
+        "local_tz_offset_min": cfg.local_tz_offset_min,
+        "active_eq_slug": active_eq.profile_slug,
+        "library": summary,
+    }
+
+
+@router.get("/tracks")
+def api_list_tracks(
+    q: str | None = Query(default=None, max_length=200),
+    macro_genre: str | None = Query(default=None, max_length=80),
+    album_id: int | None = Query(default=None, ge=1),
+    playable_only: bool = Query(default=True),
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+    limit: int = Query(default=200, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    con: sqlite3.Connection = Depends(_get_db),
+) -> dict[str, Any]:
+    """Lista pistas reproducibles o completas con metadatos acústicos y paleta HSL."""
+    active_eq = get_active_eq_profile(con)
+    return repository.list_tracks(
+        con,
+        active_eq=active_eq,
+        q=q,
+        macro_genre=macro_genre,
+        album_id=album_id,
+        playable_only=playable_only,
+        prefer_tier=prefer_tier,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/tracks/{track_id}")
+def api_get_track(
+    track_id: int,
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+    con: sqlite3.Connection = Depends(_get_db),
+) -> dict[str, Any]:
+    """Devuelve el detalle completo de una pista canónica."""
+    active_eq = get_active_eq_profile(con)
+    detail = repository.get_track_detail(
+        con,
+        track_id,
+        active_eq=active_eq,
+        prefer_tier=prefer_tier,
+    )
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Pista no encontrada.")
+    return detail
+
+
+@router.get("/tracks/{track_id}/lyrics")
+def api_get_track_lyrics(
+    track_id: int,
+    request: Request,
+    con: sqlite3.Connection = Depends(_get_db),
+) -> dict[str, Any]:
+    """Lee y parsea las letras .lrc asociadas a la pista o su respaldo en SQLite."""
+    cfg = _get_config(request)
+    lyrics = repository.get_track_lyrics(con, track_id, media_root=cfg.media_root)
+    if lyrics is None:
+        raise HTTPException(status_code=404, detail="Pista no encontrada.")
+    return lyrics
+
+
+@router.get("/albums")
+def api_list_albums(
+    q: str | None = Query(default=None, max_length=200),
+    macro_genre: str | None = Query(default=None, max_length=80),
+    playable_only: bool = Query(default=True),
+    con: sqlite3.Connection = Depends(_get_db),
+) -> dict[str, Any]:
+    """Lista álbumes del catálogo con carátula y paleta segura."""
+    return repository.list_albums(
+        con,
+        q=q,
+        macro_genre=macro_genre,
+        playable_only=playable_only,
+    )
+
+
+@router.get("/macro-genres")
+def api_list_macro_genres(
+    con: sqlite3.Connection = Depends(_get_db),
+) -> dict[str, Any]:
+    """Lista macro-géneros canónicos y sus conteos."""
+    items = repository.list_macro_genres(con)
+    return {"items": items}
+
+
+@router.get("/audio/by-path")
+def api_stream_audio_by_path(
+    request: Request,
+    path: str = Query(..., min_length=1),
+    range_header: str | None = Header(default=None, alias="Range"),
+) -> Response:
+    """Sirve un archivo de audio por ruta POSIX relativa validando estrictamente MEDIA_ROOT."""
+    cfg = _get_config(request)
+    try:
+        safe_path = resolve_safe_subpath(
+            cfg.media_root,
+            path,
+            allow_nested=True,
+            allowed_extensions=ALLOWED_AUDIO_EXTENSIONS,
+        )
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    media_type = AUDIO_MIME_TYPES.get(safe_path.suffix.lower(), "application/octet-stream")
+    return _stream_file_with_range(safe_path, media_type, range_header)
+
+
+@router.get("/audio/{audio_file_id}")
+def api_stream_audio_by_id(
+    audio_file_id: int,
+    request: Request,
+    range_header: str | None = Header(default=None, alias="Range"),
+    con: sqlite3.Connection = Depends(_get_db),
+) -> Response:
+    """Sirve un archivo de audio indexado validando contención en MEDIA_ROOT y soporte Range."""
+    record = repository.get_audio_file_record(con, audio_file_id)
+    if record is None or int(record["is_available"]) != 1:
+        raise HTTPException(status_code=404, detail="Archivo de audio no disponible.")
+
+    cfg = _get_config(request)
+    try:
+        safe_path = resolve_safe_subpath(
+            cfg.media_root,
+            str(record["relative_posix_path"]),
+            allow_nested=True,
+            allowed_extensions=ALLOWED_AUDIO_EXTENSIONS,
+        )
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    media_type = AUDIO_MIME_TYPES.get(safe_path.suffix.lower(), "application/octet-stream")
+    return _stream_file_with_range(safe_path, media_type, range_header)
+
+
+@router.get("/audio/{audio_file_id}/gain")
+def api_get_audio_gain(
+    audio_file_id: int,
+    eq_profile: str | None = Query(default=None, max_length=120),
+    con: sqlite3.Connection = Depends(_get_db),
+) -> dict[str, Any]:
+    """Devuelve la ganancia normalizada (-18 LUFS) combinada con el perfil EQ."""
+    record = repository.get_audio_file_record(con, audio_file_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Archivo de audio no encontrado.")
+
+    if eq_profile:
+        profile = get_eq_profile_by_slug(con, eq_profile)
+        if profile is None:
+            raise HTTPException(status_code=404, detail="Perfil EQ no encontrado.")
+    else:
+        profile = get_active_eq_profile(con)
+
+    gain_spec = compute_effective_gain(
+        codec=str(record["codec"]),
+        r128_track_gain_db=record["r128_track_gain_db"],
+        replaygain_track_gain_db=record["replaygain_track_gain_db"],
+        normalized_gain_db=record["normalized_gain_db"],
+        replaygain_track_peak=record["replaygain_track_peak"],
+        eq_preamp_db=profile.preamp_db,
+        prevent_clipping=True,
+    )
+    return {
+        "audio_file_id": audio_file_id,
+        "codec": str(record["codec"]),
+        "eq_profile_slug": profile.profile_slug,
+        "gain": gain_spec.to_dict(),
+    }
+
+
+@router.get("/covers/by-path")
+def api_get_cover_by_path(
+    request: Request,
+    path: str = Query(..., min_length=1),
+) -> FileResponse:
+    """Sirve una miniatura de carátula validando contención plana dentro de covers_dir."""
+    cfg = _get_config(request)
+    filename = _normalize_cover_filename(path)
+    try:
+        safe_path = resolve_safe_subpath(
+            cfg.covers_dir,
+            filename,
+            allow_nested=False,
+            allowed_extensions=ALLOWED_COVER_EXTENSIONS,
+        )
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    if not safe_path.is_file():
+        raise HTTPException(status_code=404, detail="Carátula no encontrada.")
+
+    media_type = COVER_MIME_TYPES.get(safe_path.suffix.lower(), "image/webp")
+    return FileResponse(
+        safe_path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/covers/{cover_ref:path}")
+def api_get_cover(
+    cover_ref: str,
+    request: Request,
+) -> FileResponse:
+    """Sirve carátula deduplicada por hash o nombre de archivo plano dentro de covers_dir."""
+    cfg = _get_config(request)
+    filename = _normalize_cover_filename(cover_ref)
+    try:
+        safe_path = resolve_safe_subpath(
+            cfg.covers_dir,
+            filename,
+            allow_nested=False,
+            allowed_extensions=ALLOWED_COVER_EXTENSIONS,
+        )
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    if not safe_path.is_file():
+        raise HTTPException(status_code=404, detail="Carátula no encontrada.")
+
+    media_type = COVER_MIME_TYPES.get(safe_path.suffix.lower(), "image/webp")
+    return FileResponse(
+        safe_path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.get("/eq/profiles")
+def api_list_eq_profiles(
+    con: sqlite3.Connection = Depends(_get_db),
+) -> dict[str, Any]:
+    """Lista los perfiles paramétricos AutoEQ disponibles y el activo."""
+    profiles = list_eq_profiles(con)
+    active_slug = next((p.profile_slug for p in profiles if p.is_active_pc), "flat")
+    return {
+        "active_profile_slug": active_slug,
+        "profiles": [p.to_dict() for p in profiles],
+    }
+
+
+@router.post("/eq/active")
+def api_set_active_eq(
+    body: ActiveEqRequest,
+    con: sqlite3.Connection = Depends(_get_db),
+) -> dict[str, Any]:
+    """Selecciona el perfil AutoEQ activo en SQLite."""
+    try:
+        active = set_active_eq_profile(con, body.profile_slug)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "active_profile_slug": active.profile_slug,
+        "profile": active.to_dict(),
+    }
+
+
+@router.post("/play-events")
+def api_record_play_event(
+    body: PlayEventCreate,
+    request: Request,
+    con: sqlite3.Connection = Depends(_get_db),
+) -> JSONResponse:
+    """Registra una reproducción en play_events sin duplicados (dedup_signature)."""
+    cfg = _get_config(request)
+    try:
+        result = repository.record_play_event(
+            con,
+            payload=body.model_dump(),
+            default_tz_offset_min=cfg.local_tz_offset_min,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    status_code = 201 if result["inserted"] else 200
+    return JSONResponse(content=result, status_code=status_code)
+
+
+@router.get("/play-events/recent")
+def api_recent_play_events(
+    limit: int = Query(default=20, ge=1, le=200),
+    con: sqlite3.Connection = Depends(_get_db),
+) -> dict[str, Any]:
+    """Lista las reproducciones más recientes registradas en play_events."""
+    items = repository.list_recent_play_events(con, limit=limit)
+    return {"items": items}

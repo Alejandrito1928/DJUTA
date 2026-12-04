@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#7A1F2B" />
+  <title>DJUTA.FM — Reproductor Local</title>
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="dynamic-bg" class="dynamic-bg" aria-hidden="true"></div>
+
+  <!-- Barra superior fija rojo vino (#7A1F2B / #5C1620) -->
+  <header class="top-bar" role="banner">
+    <div class="top-bar-brand">
+      <span class="brand-dot" id="conn-dot" aria-hidden="true"></span>
+      <span class="brand-title">DJUTA.FM</span>
+      <span class="conn-badge" id="conn-status">Conectando…</span>
+    </div>
+
+    <nav class="top-bar-actions" aria-label="Accesos rápidos">
+      <button type="button" class="top-btn" id="btn-library" title="Abrir biblioteca local">
+        Biblioteca
+      </button>
+
+      <label class="top-control" title="Modo de escucha para Wrapped">
+        <span class="sr-only">Modo de escucha</span>
+        <select id="select-mode" aria-label="Modo de escucha">
+          <option value="normal">Modo: Normal</option>
+          <option value="study_bg">Modo: Estudio</option>
+          <option value="sleep">Modo: Sueño</option>
+        </select>
+      </label>
+
+      <label class="top-control" title="Perfil de ecualización AutoEQ">
+        <span class="sr-only">Perfil EQ</span>
+        <select id="select-eq" aria-label="Perfil EQ">
+          <option value="flat">EQ: Plano</option>
+        </select>
+      </label>
+
+      <span class="lufs-pill" id="lufs-pill" title="Objetivo unificado R128/ReplayGain">-18 LUFS</span>
+
+      <button type="button" class="top-btn top-btn-icon" id="btn-fullscreen" title="Modo ventana / pantalla limpia (F11)" aria-label="Pantalla limpia">
+        ⛶ Pantalla limpia
+      </button>
+    </nav>
+  </header>
+
+  <!-- Contenedor principal de 4 zonas -->
+  <main class="stage-grid" id="stage-grid">
+    <!-- Zona izquierda: Canción actual + visualizador ligero -->
+    <section class="zone zone-current" id="zone-current" aria-label="Canción actual">
+      <div class="cover-frame">
+        <img id="current-cover" class="cover-img hidden" alt="Carátula actual" />
+        <div id="current-cover-fallback" class="cover-fallback" aria-hidden="true">
+          <svg viewBox="0 0 120 120" width="88" height="88">
+            <circle cx="60" cy="60" r="46" fill="none" stroke="currentColor" stroke-width="3" opacity="0.45"/>
+            <circle cx="60" cy="60" r="14" fill="currentColor" opacity="0.7"/>
+          </svg>
+        </div>
+      </div>
+
+      <div class="current-meta">
+        <p class="eyebrow">REPRODUCIENDO AHORA</p>
+        <h1 class="track-title" id="current-title">Sin pista seleccionada</h1>
+        <p class="track-artist" id="current-artist">Abre la biblioteca para comenzar</p>
+
+        <div class="harmonic-row">
+          <span class="harmonic-badge" id="current-harmonic">-- BPM · --</span>
+          <span class="macro-badge" id="current-macro-badge">Local-First</span>
+        </div>
+      </div>
+
+      <div class="visualizer-wrap" aria-hidden="true">
+        <canvas id="visualizer" width="280" height="56"></canvas>
+      </div>
+    </section>
+
+    <!-- Zona central: Letras sincronizadas .lrc -->
+    <section class="zone zone-lyrics" id="zone-lyrics" aria-label="Letras sincronizadas">
+      <div class="zone-header">
+        <h2>Letras</h2>
+        <span class="lyrics-badge" id="lyrics-status">Sin letra</span>
+      </div>
+      <div class="lyrics-viewport" id="lyrics-viewport">
+        <div class="lyrics-empty" id="lyrics-empty">
+          <p>Selecciona una pista para ver sus letras sincronizadas (.lrc).</p>
+        </div>
+        <ul class="lyrics-list hidden" id="lyrics-list"></ul>
+        <pre class="lyrics-plain hidden" id="lyrics-plain"></pre>
+      </div>
+    </section>
+
+    <!-- Zona derecha: Tarjeta entrante a los últimos 10 segundos -->
+    <aside class="zone zone-incoming" id="zone-incoming" aria-label="Siguiente canción" aria-hidden="true">
+      <div class="incoming-card" id="incoming-card">
+        <div class="incoming-header">
+          <span class="incoming-label">A CONTINUACIÓN</span>
+          <span class="incoming-countdown" id="incoming-countdown">En 10s</span>
+        </div>
+        <div class="incoming-body">
+          <div class="incoming-cover-wrap">
+            <img id="incoming-cover" class="incoming-cover hidden" alt="Carátula siguiente" />
+            <div id="incoming-cover-fallback" class="incoming-cover-fallback" aria-hidden="true">♪</div>
+          </div>
+          <div class="incoming-info">
+            <h3 id="incoming-title">—</h3>
+            <p id="incoming-artist">—</p>
+            <span class="harmonic-badge harmonic-badge-sm" id="incoming-harmonic">-- BPM · --</span>
+          </div>
+        </div>
+        <button type="button" class="incoming-skip-btn" id="btn-skip-incoming">
+          Saltar ahora →
+        </button>
+      </div>
+    </aside>
+  </main>
+
+  <!-- Zona inferior: Información técnica + controles + progreso + volumen -->
+  <footer class="zone-controls" id="zone-controls" aria-label="Controles de reproducción e información técnica">
+    <div class="tech-strip" id="tech-strip">
+      <span class="tech-item" id="tech-album">Álbum: —</span>
+      <span class="tech-item" id="tech-year">Año: —</span>
+      <span class="tech-item" id="tech-codec">Códec: —</span>
+      <span class="tech-item" id="tech-bitrate">Audio: —</span>
+      <span class="tech-item" id="tech-genre">Género: —</span>
+      <span class="tech-item tech-item-accent" id="tech-gain">Ganancia: 0.0 dB</span>
+    </div>
+
+    <div class="player-bar">
+      <div class="transport-buttons">
+        <button type="button" class="ctrl-btn" id="btn-prev" title="Anterior (Shift+P)" aria-label="Pista anterior">
+          ⏮
+        </button>
+        <button type="button" class="ctrl-btn ctrl-btn-play" id="btn-play" title="Reproducir / Pausar (Espacio)" aria-label="Reproducir o pausar">
+          ▶
+        </button>
+        <button type="button" class="ctrl-btn" id="btn-next" title="Siguiente (Shift+N)" aria-label="Siguiente pista">
+          ⏭
+        </button>
+      </div>
+
+      <div class="progress-group">
+        <span class="time-label" id="time-current">0:00</span>
+        <div class="progress-track-wrap">
+          <input
+            type="range"
+            id="progress-slider"
+            class="progress-slider"
+            min="0"
+            max="1000"
+            value="0"
+            aria-label="Progreso de reproducción"
+          />
+          <div class="crossfade-marker" id="crossfade-marker" title="Últimos 10s: transición entrante"></div>
+        </div>
+        <span class="time-label" id="time-total">0:00</span>
+      </div>
+
+      <div class="volume-group">
+        <button type="button" class="ctrl-btn ctrl-btn-sm" id="btn-mute" title="Silenciar" aria-label="Silenciar">
+          🔊
+        </button>
+        <input
+          type="range"
+          id="volume-slider"
+          class="volume-slider"
+          min="0"
+          max="1"
+          step="0.02"
+          value="0.9"
+          aria-label="Volumen"
+        />
+        <span class="vol-pct" id="vol-pct">90%</span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- Cajón ligero de Biblioteca -->
+  <div class="drawer-backdrop hidden" id="library-drawer" role="dialog" aria-modal="true" aria-label="Biblioteca local">
+    <div class="drawer-panel">
+      <div class="drawer-header">
+        <h2>Biblioteca Local</h2>
+        <button type="button" class="close-btn" id="btn-close-library" aria-label="Cerrar biblioteca">✕</button>
+      </div>
+
+      <div class="drawer-filters">
+        <input type="search" id="search-input" class="search-input" placeholder="Buscar pista, artista o álbum…" />
+        <div class="drawer-tabs">
+          <button type="button" class="tab-btn active" data-tab="tracks" id="tab-tracks">Pistas</button>
+          <button type="button" class="tab-btn" data-tab="albums" id="tab-albums">Álbumes</button>
+        </div>
+        <div class="genre-chips" id="genre-chips"></div>
+      </div>
+
+      <div class="drawer-list" id="drawer-list"></div>
+    </div>
+  </div>
+
+  <audio id="audio-player" preload="metadata" crossorigin="same-origin"></audio>
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

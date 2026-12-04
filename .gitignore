@@ -1,5 +1,6 @@
-# Datos vivos, biblioteca y base de datos local (aislados de Git y Obsidian)
+# Datos vivos, biblioteca, carátulas y base de datos local (aislados de Git y Obsidian)
 data/
+data/covers/
 library/
 *.db
 *.db-wal

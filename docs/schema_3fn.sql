@@ -52,6 +52,40 @@ INSERT OR IGNORE INTO camelot_keys (camelot_code, wheel_number, wheel_letter, mu
 -- 2. NÚCLEO DEL CATÁLOGO MUSICAL CANÓNICO (3FN)
 -- ============================================================================
 
+-- Carátulas deduplicadas por SHA-256 con paleta HSL segura (WCAG AA/AAA) para UI oscura
+CREATE TABLE IF NOT EXISTS cover_artworks (
+    cover_hash              TEXT PRIMARY KEY,
+    thumb_rel_path          TEXT NOT NULL UNIQUE,       -- Ej: 'data/covers/<sha256>.webp' (POSIX)
+    width_px                INTEGER NOT NULL CHECK (width_px > 0),
+    height_px               INTEGER NOT NULL CHECK (height_px > 0),
+    dominant_hex            TEXT NOT NULL CHECK (length(dominant_hex) = 7 AND substr(dominant_hex, 1, 1) = '#'),
+    accent_hex              TEXT NOT NULL CHECK (length(accent_hex) = 7 AND substr(accent_hex, 1, 1) = '#'),
+    bg_dark_hex             TEXT NOT NULL CHECK (length(bg_dark_hex) = 7 AND substr(bg_dark_hex, 1, 1) = '#'),
+    text_contrast_hex       TEXT NOT NULL CHECK (length(text_contrast_hex) = 7 AND substr(text_contrast_hex, 1, 1) = '#'),
+    created_at_utc          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+
+-- Catálogo normalizado y editable de macro-géneros (sin destruir el género crudo)
+CREATE TABLE IF NOT EXISTS macro_genres (
+    macro_genre_slug        TEXT PRIMARY KEY,
+    display_name            TEXT NOT NULL UNIQUE,
+    is_study_background     INTEGER NOT NULL DEFAULT 0 CHECK (is_study_background IN (0, 1)),
+    sort_order              INTEGER NOT NULL DEFAULT 100,
+    created_at_utc          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+
+INSERT OR IGNORE INTO macro_genres (macro_genre_slug, display_name, is_study_background, sort_order) VALUES
+    ('reggaeton_urbano',   'Reggaetón y Urbano',   0, 10),
+    ('salsa_latina',       'Salsa y Latina',       0, 20),
+    ('funk_br',            'Funk Brasileño',       0, 30),
+    ('rnb_soul',           'R&B y Soul',           0, 40),
+    ('pop_clasico',        'Pop y Clásicos',       0, 50),
+    ('jpop_citypop',       'J-Pop y City Pop',     0, 60),
+    ('electronica',        'Electrónica',          0, 70),
+    ('piano_estudio',      'Piano de Estudio',     1, 80),
+    ('instrumental_fondo', 'Instrumental y Fondo', 1, 85),
+    ('otro',               'Otro',                 0, 99);
+
 CREATE TABLE IF NOT EXISTS artists (
     artist_id               INTEGER PRIMARY KEY,
     canonical_name          TEXT NOT NULL,
@@ -70,7 +104,8 @@ CREATE TABLE IF NOT EXISTS albums (
                             CHECK (album_type IN ('album', 'single', 'ep', 'compilation', 'soundtrack', 'podcast_series', 'unknown')),
     release_year            INTEGER CHECK (release_year IS NULL OR (release_year BETWEEN 1500 AND 2100)),
     release_date_iso        TEXT,                       -- 'YYYY-MM-DD' si está disponible
-    cover_rel_path          TEXT,                       -- Ruta POSIX relativa a MEDIA_ROOT/covers
+    cover_rel_path          TEXT,                       -- Ruta POSIX relativa de miniatura (legado/cache)
+    cover_hash              TEXT REFERENCES cover_artworks(cover_hash) ON DELETE SET NULL,
     exclude_from_wrapped    INTEGER NOT NULL DEFAULT 0 CHECK (exclude_from_wrapped IN (0, 1)),
     created_at_utc          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 ) STRICT;
@@ -82,6 +117,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     original_release_year   INTEGER CHECK (original_release_year IS NULL OR (original_release_year BETWEEN 1500 AND 2100)),
     duration_ms_canonical   INTEGER CHECK (duration_ms_canonical IS NULL OR duration_ms_canonical > 0),
     language_code           TEXT,                       -- ISO 639-1 ('en', 'es', 'ja', 'inst'...)
+    cover_hash              TEXT REFERENCES cover_artworks(cover_hash) ON DELETE SET NULL,
+    macro_genre_slug        TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL,
     is_instrumental         INTEGER NOT NULL DEFAULT 0 CHECK (is_instrumental IN (0, 1)),
     is_explicit             INTEGER NOT NULL DEFAULT 0 CHECK (is_explicit IN (0, 1)),
     media_kind              TEXT NOT NULL DEFAULT 'music'
@@ -124,7 +161,8 @@ CREATE TABLE IF NOT EXISTS genres (
     genre_id                INTEGER PRIMARY KEY,
     genre_slug              TEXT NOT NULL UNIQUE,       -- Ej: 'synthwave', 'indie-rock', 'classical-piano'
     genre_name              TEXT NOT NULL UNIQUE,
-    parent_genre_id         INTEGER REFERENCES genres(genre_id) ON DELETE SET NULL
+    parent_genre_id         INTEGER REFERENCES genres(genre_id) ON DELETE SET NULL,
+    macro_genre_slug        TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS artist_genres (
@@ -176,6 +214,9 @@ CREATE TABLE IF NOT EXISTS audio_files (
     r128_track_gain_db      REAL,                       -- RFC 7845 Opus (-23 LUFS ref); libmpv compensa +5 dB vs RG2
     replaygain_track_gain_db REAL,                      -- ReplayGain 2.0 (-18 LUFS ref) en FLAC/MP3/Vorbis
     replaygain_track_peak   REAL CHECK (replaygain_track_peak IS NULL OR replaygain_track_peak > 0.0),
+    normalized_gain_db      REAL,                       -- Ganancia unificada a -18 LUFS (R128 + 5.0 dB en Opus; RG2 directo en FLAC/MP3)
+    lrc_rel_posix_path      TEXT,                       -- Ruta POSIX relativa a MEDIA_ROOT del .lrc hermano si existe
+    file_mtime_ns           INTEGER,                    -- Marca de tiempo en nanosegundos para escaneo incremental rápido
     is_available            INTEGER NOT NULL DEFAULT 1 CHECK (is_available IN (0, 1)),
     indexed_at_utc          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 ) STRICT;
@@ -473,8 +514,17 @@ CREATE INDEX IF NOT EXISTS idx_track_external_ids_track
 CREATE INDEX IF NOT EXISTS idx_audio_files_track_tier
     ON audio_files (track_id, storage_tier);
 
+CREATE INDEX IF NOT EXISTS idx_audio_files_available
+    ON audio_files (is_available, storage_tier);
+
 CREATE INDEX IF NOT EXISTS idx_audio_files_xxhash
     ON audio_files (file_xxhash64);
+
+CREATE INDEX IF NOT EXISTS idx_tracks_macro_genre
+    ON tracks (macro_genre_slug);
+
+CREATE INDEX IF NOT EXISTS idx_genres_macro_genre
+    ON genres (macro_genre_slug);
 
 CREATE INDEX IF NOT EXISTS idx_track_tags_tag
     ON track_tags (tag_id, track_id);

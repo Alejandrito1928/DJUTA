@@ -1,0 +1,45 @@
+"""Motor de audio, normalización R128/ReplayGain, perfiles AutoEQ y parser LRC."""
+
+from src.player.audio_engine import (
+    DEFAULT_EQ_PRESETS,
+    FILTER_TO_WEB_AUDIO,
+    MAX_GAIN_DB,
+    MIN_GAIN_DB,
+    OPUS_R128_TO_RG2_OFFSET_DB,
+    TARGET_LUFS,
+    EqBandSpec,
+    EqProfileSpec,
+    NormalizedGainSpec,
+    build_lavfi_eq_filter,
+    compute_effective_gain,
+    ensure_default_eq_profiles,
+    get_active_eq_profile,
+    get_eq_profile_by_slug,
+    list_eq_profiles,
+    parse_autoeq_parametric_txt,
+    set_active_eq_profile,
+)
+from src.player.lrc import LrcLine, ParsedLyrics, parse_lrc_text
+
+__all__ = [
+    "DEFAULT_EQ_PRESETS",
+    "FILTER_TO_WEB_AUDIO",
+    "MAX_GAIN_DB",
+    "MIN_GAIN_DB",
+    "OPUS_R128_TO_RG2_OFFSET_DB",
+    "TARGET_LUFS",
+    "EqBandSpec",
+    "EqProfileSpec",
+    "NormalizedGainSpec",
+    "LrcLine",
+    "ParsedLyrics",
+    "build_lavfi_eq_filter",
+    "compute_effective_gain",
+    "ensure_default_eq_profiles",
+    "get_active_eq_profile",
+    "get_eq_profile_by_slug",
+    "list_eq_profiles",
+    "parse_autoeq_parametric_txt",
+    "parse_lrc_text",
+    "set_active_eq_profile",
+]

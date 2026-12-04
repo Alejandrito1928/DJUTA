@@ -1,0 +1,9 @@
+{
+  "name": "DJUTA.FM",
+  "short_name": "DJUTA.FM",
+  "description": "Reproductor Web Local Mobile-First 100% Local-First con normalización -18 LUFS y AutoEQ",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#141014",
+  "theme_color": "#7A1F2B"
+}

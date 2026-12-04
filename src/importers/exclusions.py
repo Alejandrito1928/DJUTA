@@ -29,6 +29,7 @@ def evaluate_listening_mode(
     album_title: str = "",
     track_title: str = "",
     playlist_name: str = "",
+    folder_prefix: str = "",
 ) -> str:
     """Evalúa wrapped_exclusion_rules activas y devuelve el listening_mode asignado."""
     rules = con.execute(
@@ -45,6 +46,7 @@ def evaluate_listening_mode(
         "album_title": album_title,
         "track_title": track_title,
         "playlist_name": playlist_name,
+        "folder_prefix": folder_prefix,
     }
 
     for rule in rules:

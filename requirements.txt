@@ -1,14 +1,20 @@
-# DJUTA - Fase 0: Cimientos, Base de Datos SQLite 3 STRICT e Importadores
-# Requiere Python >= 3.12 (con SQLite >= 3.37 para tablas STRICT y WAL).
-# Cero dependencias de terceros en Fase 0 (100% librería estándar).
+# DJUTA - Dependencias de Fase 0 + Fase 1 + Fase 2 (Escáner + Cerebro Musical + Reproductor Web FastAPI)
+# Requiere Python >= 3.12 (probado en Python 3.14.6 con SQLite >= 3.37 para STRICT y WAL).
+# 100 % CPU (0 MB VRAM), wheels binarios sin compilación C++.
+# Nota: BPM y cromagrama Krumhansl-Schmuckler implementados en numpy+scipy+soundfile+ffmpeg
+# para evitar bloqueos de Control de aplicaciones de Windows sobre DLLs de numba/librosa.
 
-# Dependencias previstas para fases posteriores (NO instalar en Fase 0):
-# fastapi>=0.115
-# uvicorn>=0.32
+mutagen==1.48.1
+Pillow==13.0.0
+xxhash==4.1.0
+numpy==2.5.1
+scipy==1.18.1
+soundfile==0.14.0
+fastapi==0.165.1
+uvicorn==0.50.2
+
+# Dependencias previstas para fases posteriores (NO instalar todavía):
 # python-mpv>=1.0
-# mutagen>=1.47
-# xxhash>=3.5
-# librosa>=0.10
 # faster-whisper>=1.1
 # sounddevice>=0.5
 # jiwer>=3.0

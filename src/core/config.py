@@ -8,6 +8,7 @@ from pathlib import Path
 
 DEFAULT_MEDIA_ROOT = "library"
 DEFAULT_DB_PATH = "data/db/djuta.db"
+DEFAULT_COVERS_DIR = "data/covers"
 DEFAULT_LOCAL_TZ_OFFSET_MIN = 60
 DEFAULT_OLLAMA_HOST = "127.0.0.1:11434"
 
@@ -19,6 +20,7 @@ class DjutaConfig:
     project_root: Path
     media_root: Path
     db_path: Path
+    covers_dir: Path
     schema_path: Path
     local_tz_offset_min: int
     ollama_host: str
@@ -57,6 +59,8 @@ def default_project_root() -> Path:
 def load_config(
     project_root: Path | None = None,
     db_path_override: Path | str | None = None,
+    media_root_override: Path | str | None = None,
+    covers_dir_override: Path | str | None = None,
 ) -> DjutaConfig:
     """Carga configuración priorizando override > os.environ > .env > defaults."""
     root = (project_root or default_project_root()).resolve()
@@ -67,12 +71,21 @@ def load_config(
             return os.environ[name].strip()
         return dotenv_vals.get(name, default).strip() or default
 
-    media_root = _resolve_relative(root, pick("MEDIA_ROOT", DEFAULT_MEDIA_ROOT))
+    if media_root_override is not None:
+        media_root = _resolve_relative(root, str(media_root_override))
+    else:
+        media_root = _resolve_relative(root, pick("MEDIA_ROOT", DEFAULT_MEDIA_ROOT))
+
     if db_path_override is not None:
         raw_db = str(db_path_override)
         db_path = Path(raw_db) if raw_db == ":memory:" else _resolve_relative(root, raw_db)
     else:
         db_path = _resolve_relative(root, pick("DJUTA_DB_PATH", DEFAULT_DB_PATH))
+
+    if covers_dir_override is not None:
+        covers_dir = _resolve_relative(root, str(covers_dir_override))
+    else:
+        covers_dir = _resolve_relative(root, pick("DJUTA_COVERS_DIR", DEFAULT_COVERS_DIR))
 
     tz_raw = pick("DJUTA_LOCAL_TZ_OFFSET_MIN", str(DEFAULT_LOCAL_TZ_OFFSET_MIN))
     local_tz_offset_min = int(tz_raw)
@@ -83,6 +96,7 @@ def load_config(
         project_root=root,
         media_root=media_root,
         db_path=db_path,
+        covers_dir=covers_dir,
         schema_path=schema_path,
         local_tz_offset_min=local_tz_offset_min,
         ollama_host=ollama_host,
