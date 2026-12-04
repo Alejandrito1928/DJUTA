@@ -399,7 +399,11 @@ def list_tracks(
             taf.energy_normalized, taf.dynamic_range_lu,
             ck.musical_key_name,
             EXISTS(SELECT 1 FROM track_lyrics tl WHERE tl.track_id = t.track_id) AS has_any_lyrics,
-            EXISTS(SELECT 1 FROM track_lyrics tl WHERE tl.track_id = t.track_id AND tl.is_synced_lrc = 1) AS has_synced_lrc
+            EXISTS(
+                SELECT 1 FROM track_lyrics tl
+                WHERE tl.track_id = t.track_id
+                  AND (tl.is_synced_lrc = 1 OR tl.raw_lrc_text IS NOT NULL OR tl.plain_lyrics GLOB '*[[]*[0-9]:[0-9][0-9]*]*')
+            ) AS has_synced_lrc
         FROM tracks t
         LEFT JOIN macro_genres mg ON mg.macro_genre_slug = t.macro_genre_slug
         LEFT JOIN cover_artworks ca ON ca.cover_hash = t.cover_hash
@@ -441,7 +445,11 @@ def get_track_detail(
             taf.energy_normalized, taf.dynamic_range_lu,
             ck.musical_key_name,
             EXISTS(SELECT 1 FROM track_lyrics tl WHERE tl.track_id = t.track_id) AS has_any_lyrics,
-            EXISTS(SELECT 1 FROM track_lyrics tl WHERE tl.track_id = t.track_id AND tl.is_synced_lrc = 1) AS has_synced_lrc
+            EXISTS(
+                SELECT 1 FROM track_lyrics tl
+                WHERE tl.track_id = t.track_id
+                  AND (tl.is_synced_lrc = 1 OR tl.raw_lrc_text IS NOT NULL OR tl.plain_lyrics GLOB '*[[]*[0-9]:[0-9][0-9]*]*')
+            ) AS has_synced_lrc
         FROM tracks t
         LEFT JOIN macro_genres mg ON mg.macro_genre_slug = t.macro_genre_slug
         LEFT JOIN cover_artworks ca ON ca.cover_hash = t.cover_hash
@@ -641,18 +649,13 @@ def get_track_lyrics(
         ).fetchone()
         if db_lyr is not None:
             raw_lrc = db_lyr["raw_lrc_text"]
+            plain_col = db_lyr["plain_lyrics"]
             src = str(db_lyr["lyrics_source"])
             if raw_lrc and str(raw_lrc).strip():
                 parsed = parse_lrc_text(str(raw_lrc), source=src)
-            elif db_lyr["plain_lyrics"] and str(db_lyr["plain_lyrics"]).strip():
-                parsed = ParsedLyrics(
-                    has_lrc=False,
-                    is_synced=False,
-                    source=src,
-                    metadata={},
-                    lines=[],
-                    plain_lyrics=str(db_lyr["plain_lyrics"]).strip(),
-                )
+            elif plain_col and str(plain_col).strip():
+                # Detecta automáticamente LRC incrustado incluso si aún reside en plain_lyrics
+                parsed = parse_lrc_text(str(plain_col), source=src)
 
     if parsed is None:
         parsed = ParsedLyrics(

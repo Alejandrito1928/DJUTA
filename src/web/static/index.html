@@ -9,7 +9,11 @@
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div id="dynamic-bg" class="dynamic-bg" aria-hidden="true"></div>
+  <div id="dynamic-bg" class="dynamic-bg" aria-hidden="true">
+    <div class="river-layer river-layer-primary"></div>
+    <div class="river-layer river-layer-accent"></div>
+    <div class="river-layer river-layer-deep"></div>
+  </div>
 
   <!-- Barra superior fija rojo vino (#7A1F2B / #5C1620) -->
   <header class="top-bar" role="banner">
@@ -42,7 +46,7 @@
 
       <span class="lufs-pill" id="lufs-pill" title="Objetivo unificado R128/ReplayGain">-18 LUFS</span>
 
-      <button type="button" class="top-btn top-btn-icon" id="btn-fullscreen" title="Modo ventana / pantalla limpia (F11)" aria-label="Pantalla limpia">
+      <button type="button" class="top-btn top-btn-icon" id="btn-fullscreen" title="Modo ventana / pantalla limpia (F11)" aria-label="Pantalla limpia" aria-pressed="false">
         ⛶ Pantalla limpia
       </button>
     </nav>

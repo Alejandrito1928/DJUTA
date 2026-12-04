@@ -83,7 +83,7 @@ def get_or_create_device(
     platform: str,
     device_kind: str,
 ) -> int:
-    """Obtiene o registra un dispositivo respetando los CHECK de 3FN."""
+    """Obtiene o registra un dispositivo de forma idempotente y segura ante concurrencia."""
     row = con.execute(
         "SELECT device_id FROM devices WHERE device_slug = ?;",
         (device_slug,),
@@ -91,14 +91,20 @@ def get_or_create_device(
     if row is not None:
         return int(row[0])
 
-    cur = con.execute(
+    con.execute(
         """
-        INSERT INTO devices (device_slug, device_name, platform, device_kind)
+        INSERT OR IGNORE INTO devices (device_slug, device_name, platform, device_kind)
         VALUES (?, ?, ?, ?);
         """,
         (device_slug, device_name, platform, device_kind),
     )
-    return int(cur.lastrowid)
+    created = con.execute(
+        "SELECT device_id FROM devices WHERE device_slug = ?;",
+        (device_slug,),
+    ).fetchone()
+    if created is None:
+        raise RuntimeError(f"No se pudo resolver ni crear el dispositivo: {device_slug}")
+    return int(created[0])
 
 
 def get_or_create_artist(

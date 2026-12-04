@@ -26,6 +26,7 @@ from src.analytics.cover_colors import (
 )
 from src.analytics.genre_normalizer import assign_track_genres, split_raw_genres
 from src.importers.catalog_resolver import get_or_create_artist, resolve_or_create_track
+from src.player.lrc import has_lrc_timestamps, parse_lrc_text, strip_lrc_tags
 
 SUPPORTED_AUDIO_EXTENSIONS: frozenset[str] = frozenset({".opus", ".flac", ".mp3", ".m4a"})
 
@@ -260,18 +261,68 @@ def _detect_codec(audio_path: Path, audio_obj: Any) -> str:
     return "opus"
 
 
+def _format_sylt_ms_to_lrc(entries: Any) -> str | None:
+    if not isinstance(entries, (list, tuple)):
+        return None
+    formatted: list[str] = []
+    for item in entries:
+        if not isinstance(item, (list, tuple)) or len(item) < 2:
+            continue
+        txt = str(item[0] or "").strip()
+        if not txt:
+            continue
+        try:
+            ms = max(0, int(item[1]))
+        except (TypeError, ValueError):
+            continue
+        mins, rem_ms = divmod(ms, 60000)
+        secs, millis = divmod(rem_ms, 1000)
+        formatted.append(f"[{mins:02d}:{secs:02d}.{millis:03d}] {txt}")
+    return "\n".join(formatted).strip() or None
+
+
 def _extract_embedded_lyrics(tags: Any) -> str | None:
     if not tags:
         return None
-    # ID3 USLT frames
+    # ID3 frames (SYLT, TXXX:SYNCEDLYRICS/LYRICS, USLT)
     if hasattr(tags, "getall"):
         for key in list(tags.keys()):
-            if str(key).upper().startswith("USLT"):
-                frame = tags[key]
-                txt = str(getattr(frame, "text", "") or "").strip()
+            upper_key = str(key).upper()
+            if upper_key.startswith("SYLT"):
+                sylt_txt = _format_sylt_ms_to_lrc(getattr(tags[key], "text", None))
+                if sylt_txt:
+                    return sylt_txt
+
+        txxx_candidates: list[str] = []
+        uslt_candidates: list[str] = []
+        for key in list(tags.keys()):
+            upper_key = str(key).upper()
+            if upper_key in ("TXXX:SYNCEDLYRICS", "TXXX:LYRICS"):
+                vals = getattr(tags[key], "text", None) or []
+                joined = "\n".join(str(v).strip() for v in vals if str(v).strip()).strip()
+                if joined:
+                    txxx_candidates.append(joined)
+            elif upper_key.startswith("USLT"):
+                txt = str(getattr(tags[key], "text", "") or "").strip()
                 if txt:
-                    return txt
-    return _first_tag_str(tags, ("lyrics", "unsyncedlyrics", "©lyr", "\xa9lyr"))
+                    uslt_candidates.append(txt)
+
+        for cand in (*txxx_candidates, *uslt_candidates):
+            if has_lrc_timestamps(cand):
+                return cand
+        for cand in (*txxx_candidates, *uslt_candidates):
+            if cand:
+                return cand
+
+    # Vorbis / FLAC / Opus / MP4: priorizar etiquetas sincronizadas si existen
+    candidates = _first_tag_values(
+        tags,
+        ("syncedlyrics", "lyrics", "unsyncedlyrics", "©lyr", "\xa9lyr"),
+    )
+    for cand in candidates:
+        if has_lrc_timestamps(cand):
+            return cand
+    return candidates[0] if candidates else None
 
 
 def extract_audio_metadata(audio_path: Path) -> tuple[ExtractedAudioMetadata, Any]:
@@ -394,17 +445,7 @@ def extract_audio_metadata(audio_path: Path) -> tuple[ExtractedAudioMetadata, An
 
 
 def _parse_lrc_to_plain(raw_lrc: str) -> str:
-    lines: list[str] = []
-    for raw_line in raw_lrc.splitlines():
-        stripped = raw_line.strip()
-        if not stripped:
-            continue
-        if _LRC_META_TAG_RE.match(stripped):
-            continue
-        plain_line = _LRC_TIMESTAMP_RE.sub("", stripped).strip()
-        if plain_line:
-            lines.append(plain_line)
-    return "\n".join(lines).strip() or raw_lrc.strip()
+    return strip_lrc_tags(raw_lrc) or raw_lrc.strip()
 
 
 def _upsert_track_lyrics(
@@ -466,26 +507,43 @@ def _sync_sibling_lrc(
         lrc_rel = to_relative_posix(lrc_path, media_root)
         raw_lrc = lrc_path.read_text(encoding="utf-8", errors="replace").strip()
         if raw_lrc:
-            plain = _parse_lrc_to_plain(raw_lrc)
+            parsed = parse_lrc_text(raw_lrc, source="local_lrc_file")
+            plain = parsed.plain_lyrics or _parse_lrc_to_plain(raw_lrc)
             _upsert_track_lyrics(
                 con,
                 track_id=track_id,
                 language_code="other",
                 plain_lyrics=plain,
-                raw_lrc_text=raw_lrc,
+                raw_lrc_text=raw_lrc if parsed.is_synced else None,
                 lyrics_source="local_lrc_file",
             )
         return lrc_rel, True
 
-    if embedded_lyrics:
-        _upsert_track_lyrics(
-            con,
-            track_id=track_id,
-            language_code="other",
-            plain_lyrics=embedded_lyrics,
-            raw_lrc_text=None,
-            lyrics_source="local_tag",
-        )
+    if embedded_lyrics and embedded_lyrics.strip():
+        clean_embedded = embedded_lyrics.strip()
+        parsed_emb = parse_lrc_text(clean_embedded, source="local_tag")
+        if parsed_emb.is_synced and parsed_emb.lines:
+            plain_emb = parsed_emb.plain_lyrics or _parse_lrc_to_plain(clean_embedded)
+            _upsert_track_lyrics(
+                con,
+                track_id=track_id,
+                language_code="other",
+                plain_lyrics=plain_emb,
+                raw_lrc_text=clean_embedded,
+                lyrics_source="local_tag",
+            )
+            return None, True
+
+        plain_unsynced = parsed_emb.plain_lyrics or clean_embedded
+        if plain_unsynced:
+            _upsert_track_lyrics(
+                con,
+                track_id=track_id,
+                language_code="other",
+                plain_lyrics=plain_unsynced,
+                raw_lrc_text=None,
+                lyrics_source="local_tag",
+            )
     return None, False
 
 

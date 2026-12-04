@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from src.core.config import default_project_root
+from src.player.lrc import parse_lrc_text
 
 MIN_SQLITE_VERSION = (3, 37, 0)
 
@@ -44,11 +46,21 @@ def get_connection(db_path: Path | str) -> sqlite3.Connection:
     con = sqlite3.connect(target, timeout=10.0)
     con.row_factory = sqlite3.Row
     con.execute("PRAGMA foreign_keys = ON;")
-    con.execute("PRAGMA busy_timeout = 5000;")
+    con.execute("PRAGMA busy_timeout = 10000;")
     if target != ":memory:":
         con.execute("PRAGMA journal_mode = WAL;")
         con.execute("PRAGMA synchronous = NORMAL;")
     return con
+
+
+@contextmanager
+def open_db(db_path: Path | str) -> Iterator[sqlite3.Connection]:
+    """Abre y cierra una conexión SQLite estrictamente dentro del mismo hilo llamante."""
+    con = get_connection(db_path)
+    try:
+        yield con
+    finally:
+        con.close()
 
 
 def _existing_tables(con: sqlite3.Connection) -> set[str]:
@@ -121,6 +133,36 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
                 con.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl};")
 
 
+def _upgrade_embedded_synced_lyrics(con: sqlite3.Connection) -> None:
+    """Normaliza filas heredadas en track_lyrics cuyo plain_lyrics contiene marcas LRC [mm:ss.xx]."""
+    if "track_lyrics" not in _existing_tables(con):
+        return
+    rows = con.execute(
+        """
+        SELECT lyrics_id, plain_lyrics, lyrics_source
+        FROM track_lyrics
+        WHERE (is_synced_lrc = 0 OR raw_lrc_text IS NULL)
+          AND plain_lyrics LIKE '%[%:%]%';
+        """
+    ).fetchall()
+    for row in rows:
+        raw_candidate = str(row["plain_lyrics"] or "").strip()
+        parsed = parse_lrc_text(raw_candidate, source=str(row["lyrics_source"]))
+        if parsed.is_synced and parsed.lines:
+            clean_plain = parsed.plain_lyrics or "\n".join(line.text for line in parsed.lines)
+            con.execute(
+                """
+                UPDATE track_lyrics
+                SET is_synced_lrc = 1,
+                    raw_lrc_text = ?,
+                    plain_lyrics = ?,
+                    updated_at_utc = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                WHERE lyrics_id = ?;
+                """,
+                (raw_candidate, clean_plain, int(row["lyrics_id"])),
+            )
+
+
 def init_db(db_path: Path, schema_path: Path | None = None) -> Path:
     """Inicializa o migra de forma idempotente djuta.db sin borrar datos existentes."""
     resolved_schema = (schema_path or default_schema_path()).resolve()
@@ -136,6 +178,7 @@ def init_db(db_path: Path, schema_path: Path | None = None) -> Path:
         _apply_idempotent_migrations(con)
         con.executescript(ddl_sql)
         con.execute("PRAGMA foreign_keys = ON;")
+        _upgrade_embedded_synced_lyrics(con)
         con.commit()
     finally:
         con.close()

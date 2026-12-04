@@ -2,14 +2,20 @@
   --wine-primary: #7A1F2B;
   --wine-dark: #5C1620;
   --wine-border: rgba(255, 255, 255, 0.14);
+  --bg-base: #120E13;
   --bg-left: #141014;
   --bg-mid: #28131A;
   --bg-right: #121015;
+  --river-dom: rgba(122, 31, 43, 0.44);
+  --river-dom-soft: rgba(122, 31, 43, 0.2);
+  --river-accent: rgba(212, 106, 126, 0.3);
+  --river-accent-soft: rgba(212, 106, 126, 0.12);
+  --river-blend: rgba(164, 64, 86, 0.28);
   --accent-live: #D46A7E;
   --text-main: #F5F7FA;
   --text-muted: rgba(245, 247, 250, 0.72);
-  --surface-card: rgba(18, 15, 20, 0.78);
-  --surface-panel: rgba(24, 19, 26, 0.92);
+  --surface-card: rgba(16, 13, 19, 0.82);
+  --surface-panel: rgba(20, 15, 22, 0.94);
   --header-h: 56px;
   --footer-h: 112px;
 }
@@ -41,14 +47,103 @@ html, body {
   clip: rect(0, 0, 0, 0);
 }
 
-/* Fondo dinámico interpolado sin blur costoso */
+/* Fondo fluido ambiental tipo río de color (compositor GPU ligero: solo transform y opacity, cero blur) */
 .dynamic-bg {
   position: fixed;
   inset: 0;
   z-index: 0;
+  overflow: hidden;
+  contain: paint;
   pointer-events: none;
-  background: linear-gradient(125deg, var(--bg-left) 0%, var(--bg-mid) 52%, var(--bg-right) 100%);
-  transition: background-color 0.35s ease;
+  background-color: var(--bg-base);
+  background-image: linear-gradient(135deg, var(--bg-left) 0%, var(--bg-mid) 52%, var(--bg-right) 100%);
+  transition: background-color 0.65s ease;
+}
+
+.dynamic-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(circle at 50% 46%, transparent 32%, rgba(10, 8, 13, 0.56) 100%);
+}
+
+.river-layer {
+  position: absolute;
+  inset: -28%;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.river-layer-primary {
+  background:
+    radial-gradient(ellipse 58% 44% at 24% 34%, var(--river-dom) 0%, var(--river-dom-soft) 42%, transparent 74%),
+    radial-gradient(ellipse 50% 40% at 78% 68%, var(--river-blend) 0%, transparent 70%);
+  animation: riverFlowPrimary 26s ease-in-out infinite alternate;
+}
+
+.river-layer-accent {
+  background:
+    radial-gradient(ellipse 46% 36% at 72% 28%, var(--river-accent) 0%, var(--river-accent-soft) 44%, transparent 74%),
+    radial-gradient(ellipse 42% 34% at 28% 76%, var(--river-accent-soft) 0%, transparent 68%);
+  opacity: 0.88;
+  animation: riverFlowAccent 34s ease-in-out infinite alternate;
+}
+
+.river-layer-deep {
+  background:
+    radial-gradient(ellipse 68% 36% at 50% 52%, var(--river-blend) 0%, var(--river-dom-soft) 46%, transparent 76%);
+  opacity: 0.76;
+  animation: riverFlowDeep 42s ease-in-out infinite alternate;
+}
+
+@keyframes riverFlowPrimary {
+  0% {
+    transform: translate3d(-6%, -4%, 0) scale(1.02) rotate(-3deg);
+  }
+  50% {
+    transform: translate3d(4%, 3%, 0) scale(1.08) rotate(2deg);
+  }
+  100% {
+    transform: translate3d(7%, -5%, 0) scale(1.04) rotate(5deg);
+  }
+}
+
+@keyframes riverFlowAccent {
+  0% {
+    transform: translate3d(6%, -3%, 0) scale(1.05) rotate(4deg);
+    opacity: 0.76;
+  }
+  50% {
+    transform: translate3d(-5%, 5%, 0) scale(1.1) rotate(-3deg);
+    opacity: 0.94;
+  }
+  100% {
+    transform: translate3d(-7%, -4%, 0) scale(1.02) rotate(-6deg);
+    opacity: 0.82;
+  }
+}
+
+@keyframes riverFlowDeep {
+  0% {
+    transform: translate3d(-4%, 6%, 0) scale(1.06) rotate(2deg);
+  }
+  100% {
+    transform: translate3d(5%, -6%, 0) scale(1.12) rotate(-4deg);
+  }
+}
+
+body.is-clean-screen .river-layer,
+body.is-tab-hidden .river-layer,
+:fullscreen .river-layer {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .river-layer {
+    animation: none !important;
+    transform: none !important;
+  }
 }
 
 /* Barra superior fija rojo vino (#7A1F2B / #5C1620) */
@@ -82,6 +177,12 @@ html, body {
   border-radius: 50%;
   background: #4ADE80;
   box-shadow: 0 0 8px rgba(74, 222, 128, 0.65);
+  transition: background-color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.brand-dot.connecting {
+  background: #FBBF24;
+  box-shadow: 0 0 8px rgba(251, 191, 36, 0.55);
 }
 
 .brand-dot.offline {
@@ -98,10 +199,17 @@ html, body {
 
 .conn-badge {
   font-size: 0.76rem;
-  color: rgba(255, 255, 255, 0.86);
-  background: rgba(0, 0, 0, 0.25);
-  padding: 3px 8px;
+  color: rgba(255, 255, 255, 0.92);
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 3px 9px;
   border-radius: 999px;
+}
+
+.conn-badge.is-offline {
+  background: rgba(127, 29, 29, 0.65);
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #FEE2E2;
 }
 
 .top-bar-actions {
@@ -123,6 +231,11 @@ html, body {
 
 .top-btn:hover, .top-control select:hover {
   background: rgba(255, 255, 255, 0.14);
+}
+
+.top-btn.is-active {
+  background: rgba(255, 255, 255, 0.2);
+  border-color: var(--accent-live);
 }
 
 .top-control select option {
@@ -294,17 +407,25 @@ html, body {
 
 .lyrics-badge {
   font-size: 0.72rem;
-  padding: 2px 8px;
+  font-weight: 600;
+  padding: 3px 9px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
   color: var(--text-muted);
 }
 
+.lyrics-badge.is-synced {
+  background: rgba(122, 31, 43, 0.55);
+  border-color: var(--accent-live);
+  color: #FFFFFF;
+}
+
 .lyrics-viewport {
+  position: relative;
   flex: 1;
   overflow-y: auto;
   padding-right: 6px;
-  scroll-behavior: smooth;
 }
 
 .lyrics-empty {
@@ -324,30 +445,36 @@ html, body {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 24px 4px;
+  padding: clamp(72px, 22vh, 170px) 6px;
 }
 
 .lyric-line {
-  padding: 8px 12px;
+  padding: 9px 14px;
   border-radius: 10px;
   font-size: 1rem;
-  line-height: 1.45;
-  color: rgba(245, 247, 250, 0.56);
+  line-height: 1.48;
+  color: rgba(245, 247, 250, 0.52);
+  border-left: 3px solid transparent;
   cursor: pointer;
-  transition: transform 0.18s ease, color 0.18s ease, background-color 0.18s ease;
+  transition: transform 0.2s ease, color 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.lyric-line.past {
+  color: rgba(245, 247, 250, 0.38);
 }
 
 .lyric-line:hover {
-  background: rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.07);
   color: var(--text-main);
 }
 
 .lyric-line.active {
   color: #FFFFFF;
   font-weight: 700;
-  font-size: 1.12rem;
-  background: rgba(255, 255, 255, 0.1);
-  border-left: 3px solid var(--accent-live);
+  font-size: 1.14rem;
+  background: rgba(255, 255, 255, 0.12);
+  border-left-color: var(--accent-live);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
   transform: translateX(4px);
 }
 

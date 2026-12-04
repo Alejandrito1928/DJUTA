@@ -401,10 +401,17 @@ def _hydrate_eq_profiles(con: sqlite3.Connection) -> list[EqProfileSpec]:
     return profiles
 
 
+_DEFAULT_EQ_SLUGS: frozenset[str] = frozenset(p["profile_slug"] for p in DEFAULT_EQ_PRESETS)
+
+
 def list_eq_profiles(con: sqlite3.Connection) -> list[EqProfileSpec]:
-    """Devuelve todos los perfiles EQ garantizando que existan los presets por defecto."""
-    ensure_default_eq_profiles(con)
-    return _hydrate_eq_profiles(con)
+    """Devuelve todos los perfiles EQ evitando transacciones de escritura en lecturas habituales."""
+    profiles = _hydrate_eq_profiles(con)
+    existing_slugs = {p.profile_slug for p in profiles}
+    if not _DEFAULT_EQ_SLUGS.issubset(existing_slugs) or not any(p.is_active_pc for p in profiles):
+        ensure_default_eq_profiles(con)
+        profiles = _hydrate_eq_profiles(con)
+    return profiles
 
 
 def get_eq_profile_by_slug(con: sqlite3.Connection, profile_slug: str) -> EqProfileSpec | None:

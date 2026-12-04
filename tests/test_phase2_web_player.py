@@ -7,6 +7,7 @@ import math
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 import numpy as np
@@ -26,6 +27,7 @@ from src.player.audio_engine import (
     compute_effective_gain,
     parse_autoeq_parametric_txt,
 )
+from src.player.lrc import parse_lrc_text
 from src.web.app import create_app
 
 PROJECT_ROOT = default_project_root()
@@ -480,19 +482,237 @@ class TestPhase2WebPlayer(unittest.TestCase):
                 self.assertIn("zone-incoming", html)
                 self.assertIn("zone-controls", html)
 
-                # Cabecera rojo vino y cero backdrop-filter pesado
+                # Cabecera rojo vino y cero backdrop-filter / blur costoso
                 self.assertIn("#7A1F2B", css)
                 self.assertIn("#5C1620", css)
                 self.assertNotIn("backdrop-filter", css)
+                self.assertNotIn("blur(", css)
+                self.assertIn("river-layer-primary", html)
+                self.assertIn("river-layer-accent", html)
+                self.assertIn("river-layer-deep", html)
+                self.assertIn("prefers-reduced-motion: reduce", css)
+                self.assertIn("body.is-clean-screen .river-layer", css)
+                self.assertIn("body.is-tab-hidden .river-layer", css)
 
-                # Lógica de los 10 segundos y fusión de colores
+                # Lógica de los 10 segundos, fusión de colores, salud y centrado de letras
                 self.assertIn("remaining <= 10.0", js)
                 self.assertIn("applyBackgroundPalette", js)
+                self.assertIn("checkServerHealth", js)
+                self.assertIn("setConnectionState", js)
+                self.assertIn("centerActiveLyricNode", js)
 
                 # 100 % local-first: cero CDNs externos
                 for asset_text in (html, css, js):
                     self.assertNotIn("https://", asset_text)
                     self.assertNotIn("http://", asset_text)
+
+    def test_7_concurrent_flac_range_streaming_no_sqlite_thread_errors(self) -> None:
+        """Lanza >=12 peticiones Range concurrentes sobre FLAC verificando 0 errores 500/SQLite."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, ids = self._build_fixture_env(Path(tmp))
+            app = create_app(cfg, init_database=True)
+
+            with TestClient(app, raise_server_exceptions=False) as client:
+                baseline = client.get(f"/api/audio/{ids['flac_af_id']}")
+                self.assertEqual(baseline.status_code, 200)
+                self.assertEqual(baseline.headers.get("accept-ranges"), "bytes")
+                full_flac = baseline.content
+                total_size = len(full_flac)
+                self.assertGreater(total_size, 2048)
+
+                range_specs: list[tuple[str | None, int, int]] = [
+                    ("bytes=0-255", 0, 255),
+                    ("bytes=256-1023", 256, 1023),
+                    ("bytes=1024-2047", 1024, 2047),
+                    ("bytes=512-1535", 512, 1535),
+                    ("bytes=0-4095", 0, min(4095, total_size - 1)),
+                    (f"bytes={total_size // 4}-{total_size // 2}", total_size // 4, total_size // 2),
+                    (f"bytes={total_size // 2}-", total_size // 2, total_size - 1),
+                    ("bytes=-512", max(0, total_size - 512), total_size - 1),
+                    ("bytes=128-640", 128, 640),
+                    ("bytes=300-900", 300, 900),
+                    ("bytes=0-", 0, total_size - 1),
+                    (None, 0, total_size - 1),
+                    ("bytes=64-320", 64, 320),
+                    ("bytes=700-1400", 700, 1400),
+                ]
+
+                def _fetch_slice(spec: tuple[str | None, int, int]) -> tuple[int, bytes, dict[str, str], tuple[str | None, int, int]]:
+                    rng_hdr, _, _ = spec
+                    headers = {"Range": rng_hdr} if rng_hdr is not None else {}
+                    resp = client.get(f"/api/audio/{ids['flac_af_id']}", headers=headers)
+                    return resp.status_code, resp.content, dict(resp.headers), spec
+
+                with ThreadPoolExecutor(max_workers=12) as pool:
+                    audio_futures = [pool.submit(_fetch_slice, spec) for spec in range_specs]
+                    health_futures = [pool.submit(client.get, "/api/health") for _ in range(4)]
+                    tracks_futures = [pool.submit(client.get, "/api/tracks") for _ in range(4)]
+
+                    for fut in as_completed(audio_futures):
+                        status_code, body, hdrs, (rng_hdr, exp_start, exp_end) = fut.result()
+                        self.assertNotEqual(status_code, 500, msg=f"Fallo 500 en Range={rng_hdr}")
+                        if rng_hdr is None:
+                            self.assertEqual(status_code, 200)
+                            self.assertEqual(body, full_flac)
+                        else:
+                            self.assertEqual(status_code, 206)
+                            self.assertEqual(hdrs.get("accept-ranges"), "bytes")
+                            self.assertEqual(
+                                hdrs.get("content-range"),
+                                f"bytes {exp_start}-{exp_end}/{total_size}",
+                            )
+                            self.assertEqual(body, full_flac[exp_start : exp_end + 1])
+
+                    for h_fut in as_completed(health_futures):
+                        h_res = h_fut.result()
+                        self.assertEqual(h_res.status_code, 200)
+                        self.assertEqual(h_res.json()["status"], "ok")
+
+                    for t_fut in as_completed(tracks_futures):
+                        t_res = t_fut.result()
+                        self.assertEqual(t_res.status_code, 200)
+
+    def test_8_embedded_flac_lrc_lyrics_empty_timestamps_and_legacy_upgrade(self) -> None:
+        """Verifica detección LRC incrustado en FLAC, limpieza de pausas vacías y migración."""
+        raw_embedded = (
+            "[00:00.00] ...\n"
+            "[00:03.54] Pensaba que contigo iba a envejecer\n"
+            "[00:09.30] \n"
+            "[00:09.30] En otra vida, en otro mundo podrá ser\n"
+            "[00:49.63] \n"
+            "[01:04.27]\n"
+            "[01:04.27] Eh-eh, eh-eh\n"
+            "[01:06.85]   \n"
+            "[01:06.85] Mientras uno está vivo\n"
+            "[01:08.945] Uno debe amar lo más que pueda\n"
+        )
+        parsed = parse_lrc_text(raw_embedded, source="local_tag")
+        self.assertTrue(parsed.has_lrc)
+        self.assertTrue(parsed.is_synced)
+        self.assertEqual(
+            [line.time_ms for line in parsed.lines],
+            [0, 3540, 9300, 64270, 66850, 68945],
+        )
+        self.assertEqual(parsed.lines[1].text, "Pensaba que contigo iba a envejecer")
+        self.assertEqual(parsed.lines[4].text, "Mientras uno está vivo")
+        self.assertEqual(parsed.lines[5].time_sec, 68.945)
+        for line in parsed.lines:
+            self.assertTrue(line.text)
+            self.assertNotIn("[", line.text)
+            self.assertNotIn("]", line.text)
+        self.assertIsNotNone(parsed.plain_lyrics)
+        self.assertNotIn("[01:06.85]", parsed.plain_lyrics or "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg, ids = self._build_fixture_env(tmp_dir)
+
+            wav_path = tmp_dir / "emb.wav"
+            sf.write(str(wav_path), _synth_signal(duration_s=3.0, bpm=110.0), 22050, subtype="PCM_16")
+
+            # FLAC con letra LRC incrustada en etiqueta LYRICS (sin archivo .lrc externo)
+            emb_flac = cfg.media_root / "flac_archive" / "Bad Bunny" / "Baile Inolvidable.flac"
+            _encode_ffmpeg(wav_path, emb_flac, ["-c:a", "flac"])
+            f_emb = FLAC(str(emb_flac))
+            f_emb["title"] = ["BAILE INoLVIDABLE"]
+            f_emb["artist"] = ["Bad Bunny"]
+            f_emb["album"] = ["DtMF"]
+            f_emb["LYRICS"] = [raw_embedded]
+            f_emb.save()
+
+            # FLAC con letra plana sin timestamps (compatibilidad texto plano)
+            plain_flac = cfg.media_root / "flac_archive" / "Acoustic" / "Carta Abierta.flac"
+            _encode_ffmpeg(wav_path, plain_flac, ["-c:a", "flac"])
+            f_plain = FLAC(str(plain_flac))
+            f_plain["title"] = ["Carta Abierta"]
+            f_plain["artist"] = ["Cantautor"]
+            f_plain["LYRICS"] = ["Primera línea acústica\nSegunda línea sin marcas de tiempo"]
+            f_plain.save()
+
+            con = get_connection(cfg.db_path)
+            try:
+                scan_library(con, media_root=cfg.media_root, covers_dir=cfg.covers_dir)
+                emb_tid = int(
+                    con.execute(
+                        "SELECT track_id FROM tracks WHERE canonical_title = 'BAILE INoLVIDABLE';"
+                    ).fetchone()[0]
+                )
+                plain_tid = int(
+                    con.execute(
+                        "SELECT track_id FROM tracks WHERE canonical_title = 'Carta Abierta';"
+                    ).fetchone()[0]
+                )
+
+                # Simular también una fila heredada mal catalogada (is_synced_lrc=0, raw_lrc_text=NULL)
+                with con:
+                    con.execute(
+                        """
+                        INSERT INTO track_lyrics (track_id, language_code, is_synced_lrc, plain_lyrics, raw_lrc_text, lyrics_source)
+                        VALUES (?, 'other', 0, ?, NULL, 'local_tag');
+                        """,
+                        (ids["flac_track_id"], "[00:02.10] Intro suave\n[00:05.40]\n[00:05.40] Tema central"),
+                    )
+            finally:
+                con.close()
+
+            # create_app(init_database=True) debe migrar automáticamente la fila heredada
+            app = create_app(cfg, init_database=True)
+            with TestClient(app) as client:
+                emb_track = client.get(f"/api/tracks/{emb_tid}").json()
+                self.assertTrue(emb_track["has_lyrics"])
+                self.assertTrue(emb_track["has_synced_lrc"])
+
+                emb_lyr = client.get(f"/api/tracks/{emb_tid}/lyrics").json()
+                self.assertTrue(emb_lyr["has_lrc"])
+                self.assertTrue(emb_lyr["is_synced"])
+                self.assertEqual(emb_lyr["source"], "local_tag")
+                self.assertEqual([l["time_ms"] for l in emb_lyr["lines"]], [0, 3540, 9300, 64270, 66850, 68945])
+                self.assertTrue(all("[" not in l["text"] and "]" not in l["text"] for l in emb_lyr["lines"]))
+
+                # Verificar fila heredada promovida a sincronizada
+                legacy_track = client.get(f"/api/tracks/{ids['flac_track_id']}").json()
+                self.assertTrue(legacy_track["has_synced_lrc"])
+                legacy_lyr = client.get(f"/api/tracks/{ids['flac_track_id']}/lyrics").json()
+                self.assertTrue(legacy_lyr["is_synced"])
+                self.assertEqual([l["time_ms"] for l in legacy_lyr["lines"]], [2100, 5400])
+                self.assertEqual([l["text"] for l in legacy_lyr["lines"]], ["Intro suave", "Tema central"])
+
+                # Verificar compatibilidad de texto plano sin timestamps
+                plain_lyr = client.get(f"/api/tracks/{plain_tid}/lyrics").json()
+                self.assertFalse(plain_lyr["has_lrc"])
+                self.assertFalse(plain_lyr["is_synced"])
+                self.assertEqual(plain_lyr["lines"], [])
+                self.assertIn("Primera línea acústica", plain_lyr["plain_lyrics"])
+
+    def test_9_health_status_badge_contract_and_concurrent_bootstrap(self) -> None:
+        """Verifica /api/health sin caché y bajo concurrencia estilo bootstrap() del navegador."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg, _ = self._build_fixture_env(Path(tmp))
+            app = create_app(cfg, init_database=True)
+            with TestClient(app) as client:
+                # Simular arranque concurrente exacto del frontend: health + macro-genres + eq + tracks + albums
+                endpoints = [
+                    "/api/health",
+                    "/api/macro-genres",
+                    "/api/eq/profiles",
+                    "/api/tracks",
+                    "/api/albums",
+                    "/api/health",
+                ]
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    responses = list(pool.map(client.get, endpoints))
+
+                for ep, resp in zip(endpoints, responses):
+                    self.assertEqual(resp.status_code, 200, msg=f"Fallo en {ep}: {resp.text}")
+
+                health_res = responses[0]
+                self.assertEqual(health_res.headers.get("cache-control"), "no-store")
+                payload = health_res.json()
+                self.assertEqual(payload["status"], "ok")
+                self.assertEqual(payload["app"], "DJUTA.FM")
+                self.assertEqual(payload["phase"], 2)
+                self.assertEqual(payload["active_eq_slug"], "flat")
+                self.assertEqual(payload["library"]["playable_tracks_count"], 2)
 
 
 if __name__ == "__main__":

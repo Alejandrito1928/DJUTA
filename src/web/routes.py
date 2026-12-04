@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import re
-import sqlite3
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, Response
+from fastapi import APIRouter, HTTPException, Header, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.core.config import DjutaConfig
-from src.core.db import get_connection
+from src.core.db import open_db
 from src.importers.local_scanner import SUPPORTED_AUDIO_EXTENSIONS
 from src.player.audio_engine import (
     compute_effective_gain,
@@ -46,7 +45,7 @@ COVER_MIME_TYPES: dict[str, str] = {
 }
 
 _SHA256_HEX_RE = re.compile(r"^[a-fA-F0-9]{64}$")
-_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
 _STREAM_CHUNK_SIZE = 65536
 
 
@@ -80,15 +79,6 @@ def _get_config(request: Request) -> DjutaConfig:
     return request.app.state.djuta_config
 
 
-def _get_db(request: Request) -> Iterator[sqlite3.Connection]:
-    cfg = _get_config(request)
-    con = get_connection(cfg.db_path)
-    try:
-        yield con
-    finally:
-        con.close()
-
-
 def _iter_file_range(file_path: Path, start: int, end: int) -> Iterator[bytes]:
     remaining = end - start + 1
     with file_path.open("rb") as fh:
@@ -105,6 +95,8 @@ def _stream_file_with_range(
     file_path: Path,
     media_type: str,
     range_header: str | None,
+    *,
+    head_only: bool = False,
 ) -> Response:
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="Archivo de audio no encontrado.")
@@ -117,7 +109,10 @@ def _stream_file_with_range(
         headers = {
             "Accept-Ranges": "bytes",
             "Content-Length": str(file_size),
+            "Cache-Control": "no-transform",
         }
+        if head_only:
+            return Response(status_code=200, media_type=media_type, headers=headers)
         return StreamingResponse(
             _iter_file_range(file_path, 0, file_size - 1),
             status_code=200,
@@ -125,25 +120,29 @@ def _stream_file_with_range(
             headers=headers,
         )
 
+    invalid_range_headers = {
+        "Accept-Ranges": "bytes",
+        "Content-Range": f"bytes */{file_size}",
+    }
     match = _RANGE_RE.match(range_header.strip())
     if not match:
-        return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+        return Response(status_code=416, headers=invalid_range_headers)
 
     start_str, end_str = match.group(1), match.group(2)
     if not start_str and not end_str:
-        return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+        return Response(status_code=416, headers=invalid_range_headers)
 
     if not start_str:
         suffix_len = int(end_str)
         if suffix_len <= 0:
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+            return Response(status_code=416, headers=invalid_range_headers)
         start = max(0, file_size - suffix_len)
         end = file_size - 1
     else:
         start = int(start_str)
         end = int(end_str) if end_str else file_size - 1
         if start >= file_size or end < start:
-            return Response(status_code=416, headers={"Content-Range": f"bytes */{file_size}"})
+            return Response(status_code=416, headers=invalid_range_headers)
         end = min(end, file_size - 1)
 
     content_length = end - start + 1
@@ -151,7 +150,10 @@ def _stream_file_with_range(
         "Accept-Ranges": "bytes",
         "Content-Range": f"bytes {start}-{end}/{file_size}",
         "Content-Length": str(content_length),
+        "Cache-Control": "no-transform",
     }
+    if head_only:
+        return Response(status_code=206, media_type=media_type, headers=headers)
     return StreamingResponse(
         _iter_file_range(file_path, start, end),
         status_code=206,
@@ -168,26 +170,28 @@ def _normalize_cover_filename(cover_ref: str) -> str:
 
 
 @router.get("/health")
-def api_health(
-    request: Request,
-    con: sqlite3.Connection = Depends(_get_db),
-) -> dict[str, Any]:
+def api_health(request: Request) -> JSONResponse:
     """Estado del servidor local, EQ activo y resumen de biblioteca."""
     cfg = _get_config(request)
-    active_eq = get_active_eq_profile(con)
-    summary = repository.get_library_summary(con)
-    return {
-        "status": "ok",
-        "app": "DJUTA.FM",
-        "phase": 2,
-        "local_tz_offset_min": cfg.local_tz_offset_min,
-        "active_eq_slug": active_eq.profile_slug,
-        "library": summary,
-    }
+    with open_db(cfg.db_path) as con:
+        active_eq = get_active_eq_profile(con)
+        summary = repository.get_library_summary(con)
+    return JSONResponse(
+        content={
+            "status": "ok",
+            "app": "DJUTA.FM",
+            "phase": 2,
+            "local_tz_offset_min": cfg.local_tz_offset_min,
+            "active_eq_slug": active_eq.profile_slug,
+            "library": summary,
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/tracks")
 def api_list_tracks(
+    request: Request,
     q: str | None = Query(default=None, max_length=200),
     macro_genre: str | None = Query(default=None, max_length=80),
     album_id: int | None = Query(default=None, ge=1),
@@ -195,37 +199,40 @@ def api_list_tracks(
     prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
     limit: int = Query(default=200, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
-    con: sqlite3.Connection = Depends(_get_db),
 ) -> dict[str, Any]:
     """Lista pistas reproducibles o completas con metadatos acústicos y paleta HSL."""
-    active_eq = get_active_eq_profile(con)
-    return repository.list_tracks(
-        con,
-        active_eq=active_eq,
-        q=q,
-        macro_genre=macro_genre,
-        album_id=album_id,
-        playable_only=playable_only,
-        prefer_tier=prefer_tier,
-        limit=limit,
-        offset=offset,
-    )
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        active_eq = get_active_eq_profile(con)
+        return repository.list_tracks(
+            con,
+            active_eq=active_eq,
+            q=q,
+            macro_genre=macro_genre,
+            album_id=album_id,
+            playable_only=playable_only,
+            prefer_tier=prefer_tier,
+            limit=limit,
+            offset=offset,
+        )
 
 
 @router.get("/tracks/{track_id}")
 def api_get_track(
     track_id: int,
+    request: Request,
     prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
-    con: sqlite3.Connection = Depends(_get_db),
 ) -> dict[str, Any]:
     """Devuelve el detalle completo de una pista canónica."""
-    active_eq = get_active_eq_profile(con)
-    detail = repository.get_track_detail(
-        con,
-        track_id,
-        active_eq=active_eq,
-        prefer_tier=prefer_tier,
-    )
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        active_eq = get_active_eq_profile(con)
+        detail = repository.get_track_detail(
+            con,
+            track_id,
+            active_eq=active_eq,
+            prefer_tier=prefer_tier,
+        )
     if detail is None:
         raise HTTPException(status_code=404, detail="Pista no encontrada.")
     return detail
@@ -235,11 +242,11 @@ def api_get_track(
 def api_get_track_lyrics(
     track_id: int,
     request: Request,
-    con: sqlite3.Connection = Depends(_get_db),
 ) -> dict[str, Any]:
     """Lee y parsea las letras .lrc asociadas a la pista o su respaldo en SQLite."""
     cfg = _get_config(request)
-    lyrics = repository.get_track_lyrics(con, track_id, media_root=cfg.media_root)
+    with open_db(cfg.db_path) as con:
+        lyrics = repository.get_track_lyrics(con, track_id, media_root=cfg.media_root)
     if lyrics is None:
         raise HTTPException(status_code=404, detail="Pista no encontrada.")
     return lyrics
@@ -247,30 +254,32 @@ def api_get_track_lyrics(
 
 @router.get("/albums")
 def api_list_albums(
+    request: Request,
     q: str | None = Query(default=None, max_length=200),
     macro_genre: str | None = Query(default=None, max_length=80),
     playable_only: bool = Query(default=True),
-    con: sqlite3.Connection = Depends(_get_db),
 ) -> dict[str, Any]:
     """Lista álbumes del catálogo con carátula y paleta segura."""
-    return repository.list_albums(
-        con,
-        q=q,
-        macro_genre=macro_genre,
-        playable_only=playable_only,
-    )
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        return repository.list_albums(
+            con,
+            q=q,
+            macro_genre=macro_genre,
+            playable_only=playable_only,
+        )
 
 
 @router.get("/macro-genres")
-def api_list_macro_genres(
-    con: sqlite3.Connection = Depends(_get_db),
-) -> dict[str, Any]:
+def api_list_macro_genres(request: Request) -> dict[str, Any]:
     """Lista macro-géneros canónicos y sus conteos."""
-    items = repository.list_macro_genres(con)
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        items = repository.list_macro_genres(con)
     return {"items": items}
 
 
-@router.get("/audio/by-path")
+@router.api_route("/audio/by-path", methods=["GET", "HEAD"])
 def api_stream_audio_by_path(
     request: Request,
     path: str = Query(..., min_length=1),
@@ -289,22 +298,28 @@ def api_stream_audio_by_path(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     media_type = AUDIO_MIME_TYPES.get(safe_path.suffix.lower(), "application/octet-stream")
-    return _stream_file_with_range(safe_path, media_type, range_header)
+    return _stream_file_with_range(
+        safe_path,
+        media_type,
+        range_header,
+        head_only=(request.method == "HEAD"),
+    )
 
 
-@router.get("/audio/{audio_file_id}")
+@router.api_route("/audio/{audio_file_id}", methods=["GET", "HEAD"])
 def api_stream_audio_by_id(
     audio_file_id: int,
     request: Request,
     range_header: str | None = Header(default=None, alias="Range"),
-    con: sqlite3.Connection = Depends(_get_db),
 ) -> Response:
-    """Sirve un archivo de audio indexado validando contención en MEDIA_ROOT y soporte Range."""
-    record = repository.get_audio_file_record(con, audio_file_id)
+    """Sirve un archivo de audio indexado cerrando SQLite antes de iniciar el streaming."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        record = repository.get_audio_file_record(con, audio_file_id)
+
     if record is None or int(record["is_available"]) != 1:
         raise HTTPException(status_code=404, detail="Archivo de audio no disponible.")
 
-    cfg = _get_config(request)
     try:
         safe_path = resolve_safe_subpath(
             cfg.media_root,
@@ -316,26 +331,33 @@ def api_stream_audio_by_id(
         raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     media_type = AUDIO_MIME_TYPES.get(safe_path.suffix.lower(), "application/octet-stream")
-    return _stream_file_with_range(safe_path, media_type, range_header)
+    return _stream_file_with_range(
+        safe_path,
+        media_type,
+        range_header,
+        head_only=(request.method == "HEAD"),
+    )
 
 
 @router.get("/audio/{audio_file_id}/gain")
 def api_get_audio_gain(
     audio_file_id: int,
+    request: Request,
     eq_profile: str | None = Query(default=None, max_length=120),
-    con: sqlite3.Connection = Depends(_get_db),
 ) -> dict[str, Any]:
     """Devuelve la ganancia normalizada (-18 LUFS) combinada con el perfil EQ."""
-    record = repository.get_audio_file_record(con, audio_file_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="Archivo de audio no encontrado.")
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        record = repository.get_audio_file_record(con, audio_file_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Archivo de audio no encontrado.")
 
-    if eq_profile:
-        profile = get_eq_profile_by_slug(con, eq_profile)
-        if profile is None:
-            raise HTTPException(status_code=404, detail="Perfil EQ no encontrado.")
-    else:
-        profile = get_active_eq_profile(con)
+        if eq_profile:
+            profile = get_eq_profile_by_slug(con, eq_profile)
+            if profile is None:
+                raise HTTPException(status_code=404, detail="Perfil EQ no encontrado.")
+        else:
+            profile = get_active_eq_profile(con)
 
     gain_spec = compute_effective_gain(
         codec=str(record["codec"]),
@@ -413,11 +435,11 @@ def api_get_cover(
 
 
 @router.get("/eq/profiles")
-def api_list_eq_profiles(
-    con: sqlite3.Connection = Depends(_get_db),
-) -> dict[str, Any]:
+def api_list_eq_profiles(request: Request) -> dict[str, Any]:
     """Lista los perfiles paramétricos AutoEQ disponibles y el activo."""
-    profiles = list_eq_profiles(con)
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        profiles = list_eq_profiles(con)
     active_slug = next((p.profile_slug for p in profiles if p.is_active_pc), "flat")
     return {
         "active_profile_slug": active_slug,
@@ -428,11 +450,13 @@ def api_list_eq_profiles(
 @router.post("/eq/active")
 def api_set_active_eq(
     body: ActiveEqRequest,
-    con: sqlite3.Connection = Depends(_get_db),
+    request: Request,
 ) -> dict[str, Any]:
     """Selecciona el perfil AutoEQ activo en SQLite."""
+    cfg = _get_config(request)
     try:
-        active = set_active_eq_profile(con, body.profile_slug)
+        with open_db(cfg.db_path) as con:
+            active = set_active_eq_profile(con, body.profile_slug)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {
@@ -445,16 +469,16 @@ def api_set_active_eq(
 def api_record_play_event(
     body: PlayEventCreate,
     request: Request,
-    con: sqlite3.Connection = Depends(_get_db),
 ) -> JSONResponse:
     """Registra una reproducción en play_events sin duplicados (dedup_signature)."""
     cfg = _get_config(request)
     try:
-        result = repository.record_play_event(
-            con,
-            payload=body.model_dump(),
-            default_tz_offset_min=cfg.local_tz_offset_min,
-        )
+        with open_db(cfg.db_path) as con:
+            result = repository.record_play_event(
+                con,
+                payload=body.model_dump(),
+                default_tz_offset_min=cfg.local_tz_offset_min,
+            )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -466,9 +490,11 @@ def api_record_play_event(
 
 @router.get("/play-events/recent")
 def api_recent_play_events(
+    request: Request,
     limit: int = Query(default=20, ge=1, le=200),
-    con: sqlite3.Connection = Depends(_get_db),
 ) -> dict[str, Any]:
     """Lista las reproducciones más recientes registradas en play_events."""
-    items = repository.list_recent_play_events(con, limit=limit)
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        items = repository.list_recent_play_events(con, limit=limit)
     return {"items": items}
