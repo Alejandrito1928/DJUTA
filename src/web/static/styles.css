@@ -6,16 +6,18 @@
   --bg-left: #141014;
   --bg-mid: #28131A;
   --bg-right: #121015;
-  --river-dom: rgba(122, 31, 43, 0.44);
-  --river-dom-soft: rgba(122, 31, 43, 0.2);
-  --river-accent: rgba(212, 106, 126, 0.3);
-  --river-accent-soft: rgba(212, 106, 126, 0.12);
-  --river-blend: rgba(164, 64, 86, 0.28);
+  --river-dom: rgba(122, 31, 43, 0.62);
+  --river-dom-soft: rgba(122, 31, 43, 0.3);
+  --river-accent: rgba(212, 106, 126, 0.46);
+  --river-accent-soft: rgba(212, 106, 126, 0.2);
+  --river-blend: rgba(164, 64, 86, 0.44);
   --accent-live: #D46A7E;
+  --lyric-active-bg: rgba(212, 106, 126, 0.22);
+  --lyric-active-glow: rgba(212, 106, 126, 0.36);
   --text-main: #F5F7FA;
   --text-muted: rgba(245, 247, 250, 0.72);
-  --surface-card: rgba(16, 13, 19, 0.82);
-  --surface-panel: rgba(20, 15, 22, 0.94);
+  --surface-card: rgba(14, 11, 18, 0.64);
+  --surface-panel: rgba(18, 13, 21, 0.84);
   --header-h: 56px;
   --footer-h: 112px;
 }
@@ -47,7 +49,7 @@ html, body {
   clip: rect(0, 0, 0, 0);
 }
 
-/* Fondo fluido ambiental tipo río de color (compositor GPU ligero: solo transform y opacity, cero blur) */
+/* Fondo fluido ambiental tipo río de color (compositor GPU ligero: solo transform y opacity) */
 .dynamic-bg {
   position: fixed;
   inset: 0;
@@ -65,71 +67,71 @@ html, body {
   position: absolute;
   inset: 0;
   pointer-events: none;
-  background: radial-gradient(circle at 50% 46%, transparent 32%, rgba(10, 8, 13, 0.56) 100%);
+  background: radial-gradient(circle at 50% 46%, transparent 38%, rgba(10, 8, 13, 0.34) 100%);
 }
 
 .river-layer {
   position: absolute;
-  inset: -28%;
+  inset: -32%;
   pointer-events: none;
   will-change: transform, opacity;
 }
 
 .river-layer-primary {
   background:
-    radial-gradient(ellipse 58% 44% at 24% 34%, var(--river-dom) 0%, var(--river-dom-soft) 42%, transparent 74%),
-    radial-gradient(ellipse 50% 40% at 78% 68%, var(--river-blend) 0%, transparent 70%);
-  animation: riverFlowPrimary 26s ease-in-out infinite alternate;
+    radial-gradient(ellipse 64% 48% at 22% 32%, var(--river-dom) 0%, var(--river-dom-soft) 45%, transparent 76%),
+    radial-gradient(ellipse 56% 44% at 78% 70%, var(--river-blend) 0%, transparent 72%);
+  animation: riverFlowPrimary 22s ease-in-out infinite alternate;
 }
 
 .river-layer-accent {
   background:
-    radial-gradient(ellipse 46% 36% at 72% 28%, var(--river-accent) 0%, var(--river-accent-soft) 44%, transparent 74%),
-    radial-gradient(ellipse 42% 34% at 28% 76%, var(--river-accent-soft) 0%, transparent 68%);
-  opacity: 0.88;
-  animation: riverFlowAccent 34s ease-in-out infinite alternate;
+    radial-gradient(ellipse 52% 40% at 74% 26%, var(--river-accent) 0%, var(--river-accent-soft) 46%, transparent 76%),
+    radial-gradient(ellipse 48% 38% at 24% 78%, var(--river-accent-soft) 0%, transparent 70%);
+  opacity: 0.92;
+  animation: riverFlowAccent 28s ease-in-out infinite alternate;
 }
 
 .river-layer-deep {
   background:
-    radial-gradient(ellipse 68% 36% at 50% 52%, var(--river-blend) 0%, var(--river-dom-soft) 46%, transparent 76%);
-  opacity: 0.76;
-  animation: riverFlowDeep 42s ease-in-out infinite alternate;
+    radial-gradient(ellipse 72% 42% at 50% 50%, var(--river-blend) 0%, var(--river-dom-soft) 48%, transparent 78%);
+  opacity: 0.85;
+  animation: riverFlowDeep 34s ease-in-out infinite alternate;
 }
 
 @keyframes riverFlowPrimary {
   0% {
-    transform: translate3d(-6%, -4%, 0) scale(1.02) rotate(-3deg);
+    transform: translate3d(-9%, -6%, 0) scale(1.02) rotate(-4deg);
   }
   50% {
-    transform: translate3d(4%, 3%, 0) scale(1.08) rotate(2deg);
+    transform: translate3d(6%, 5%, 0) scale(1.1) rotate(3deg);
   }
   100% {
-    transform: translate3d(7%, -5%, 0) scale(1.04) rotate(5deg);
+    transform: translate3d(10%, -7%, 0) scale(1.04) rotate(7deg);
   }
 }
 
 @keyframes riverFlowAccent {
   0% {
-    transform: translate3d(6%, -3%, 0) scale(1.05) rotate(4deg);
-    opacity: 0.76;
+    transform: translate3d(8%, -5%, 0) scale(1.05) rotate(5deg);
+    opacity: 0.82;
   }
   50% {
-    transform: translate3d(-5%, 5%, 0) scale(1.1) rotate(-3deg);
-    opacity: 0.94;
+    transform: translate3d(-8%, 7%, 0) scale(1.12) rotate(-4deg);
+    opacity: 0.98;
   }
   100% {
-    transform: translate3d(-7%, -4%, 0) scale(1.02) rotate(-6deg);
-    opacity: 0.82;
+    transform: translate3d(-10%, -5%, 0) scale(1.03) rotate(-7deg);
+    opacity: 0.88;
   }
 }
 
 @keyframes riverFlowDeep {
   0% {
-    transform: translate3d(-4%, 6%, 0) scale(1.06) rotate(2deg);
+    transform: translate3d(-6%, 8%, 0) scale(1.06) rotate(3deg);
   }
   100% {
-    transform: translate3d(5%, -6%, 0) scale(1.12) rotate(-4deg);
+    transform: translate3d(7%, -8%, 0) scale(1.14) rotate(-5deg);
   }
 }
 
@@ -426,6 +428,33 @@ body.is-tab-hidden .river-layer,
   flex: 1;
   overflow-y: auto;
   padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--accent-live) rgba(18, 13, 21, 0.55);
+}
+
+.lyrics-viewport::-webkit-scrollbar,
+.drawer-list::-webkit-scrollbar {
+  width: 8px;
+}
+
+.lyrics-viewport::-webkit-scrollbar-track,
+.drawer-list::-webkit-scrollbar-track {
+  background: rgba(16, 12, 19, 0.55);
+  border-radius: 999px;
+}
+
+.lyrics-viewport::-webkit-scrollbar-thumb,
+.drawer-list::-webkit-scrollbar-thumb {
+  background: rgba(122, 31, 43, 0.78);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+
+.lyrics-viewport::-webkit-scrollbar-thumb:hover,
+.drawer-list::-webkit-scrollbar-thumb:hover {
+  background: var(--accent-live);
+  background-clip: content-box;
 }
 
 .lyrics-empty {
@@ -453,28 +482,45 @@ body.is-tab-hidden .river-layer,
   border-radius: 10px;
   font-size: 1rem;
   line-height: 1.48;
-  color: rgba(245, 247, 250, 0.52);
+  color: rgba(245, 247, 250, 0.46);
   border-left: 3px solid transparent;
   cursor: pointer;
-  transition: transform 0.2s ease, color 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
+  transition: transform 0.2s ease, color 0.22s ease, background-color 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.lyric-line.near {
+  color: rgba(245, 247, 250, 0.78);
+}
+
+.lyric-line.mid {
+  color: rgba(245, 247, 250, 0.56);
+}
+
+.lyric-line.far {
+  color: rgba(245, 247, 250, 0.34);
 }
 
 .lyric-line.past {
-  color: rgba(245, 247, 250, 0.38);
+  color: rgba(245, 247, 250, 0.34);
+}
+
+.lyric-line.past.near {
+  color: rgba(245, 247, 250, 0.62);
 }
 
 .lyric-line:hover {
-  background: rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.08);
   color: var(--text-main);
 }
 
 .lyric-line.active {
   color: #FFFFFF;
   font-weight: 700;
-  font-size: 1.14rem;
-  background: rgba(255, 255, 255, 0.12);
+  font-size: 1.15rem;
+  background: linear-gradient(90deg, var(--lyric-active-bg) 0%, rgba(255, 255, 255, 0.06) 100%);
   border-left-color: var(--accent-live);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+  box-shadow: 0 4px 18px var(--lyric-active-glow), inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  text-shadow: 0 1px 10px var(--lyric-active-glow);
   transform: translateX(4px);
 }
 
@@ -573,6 +619,47 @@ body.is-tab-hidden .river-layer,
   font-size: 0.85rem;
   color: var(--text-muted);
   margin-bottom: 6px;
+}
+
+.incoming-compat-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.compat-badge {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(122, 31, 43, 0.55);
+  border: 1px solid var(--accent-live);
+  color: #FFFFFF;
+}
+
+.compat-badge.is-harmonic {
+  background: rgba(22, 101, 52, 0.65);
+  border-color: #4ADE80;
+  color: #DCFCE7;
+}
+
+.compat-badge.is-energy {
+  background: rgba(146, 64, 14, 0.65);
+  border-color: #FBBF24;
+  color: #FEF3C7;
+}
+
+.compat-badge.is-free {
+  background: rgba(82, 82, 91, 0.55);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #E4E4E7;
+}
+
+.incoming-reason {
+  font-size: 0.72rem;
+  color: var(--text-muted);
 }
 
 .incoming-skip-btn {
@@ -827,6 +914,9 @@ body.is-tab-hidden .river-layer,
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--accent-live) rgba(18, 13, 21, 0.55);
 }
 
 .lib-row {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Literal
 
@@ -12,6 +13,12 @@ from pydantic import BaseModel, Field
 
 from src.core.config import DjutaConfig
 from src.core.db import open_db
+from src.dj.autodj import build_dj_plan, recommend_next_track
+from src.dj.mix_exporter import (
+    ensure_ffmpeg_available,
+    export_mix_entries,
+    resolve_mix_entries_from_db,
+)
 from src.importers.local_scanner import SUPPORTED_AUDIO_EXTENSIONS
 from src.player.audio_engine import (
     compute_effective_gain,
@@ -73,6 +80,30 @@ class PlayEventCreate(BaseModel):
     is_skipped: bool = False
     is_shuffle: bool = False
     is_offline: bool = True
+
+
+class DjPlanRequest(BaseModel):
+    """Parámetros para planificar una sesión Auto-DJ armónica."""
+
+    seed_track_id: int | None = Field(default=None, gt=0)
+    count: int = Field(default=5, ge=1, le=100)
+    mode: Literal["normal", "autodj", "study_bg", "sleep"] = "autodj"
+    crossfade_s: float = Field(default=10.0, ge=0.0, le=30.0)
+    prefer_tier: Literal["flac_archive", "opus_daily"] = "flac_archive"
+
+
+class DjExportMixRequest(BaseModel):
+    """Parámetros seguros para exportar una mezcla continua dentro de data/exports/."""
+
+    filename: str | None = Field(default=None, max_length=160)
+    output: str | None = Field(default=None, max_length=160)
+    track_ids: list[int] | None = None
+    seed_track_id: int | None = Field(default=None, gt=0)
+    count: int = Field(default=5, ge=1, le=100)
+    mode: Literal["normal", "autodj", "study_bg", "sleep"] = "autodj"
+    crossfade_s: float = Field(default=10.0, ge=0.0, le=30.0)
+    format: Literal["opus", "flac", "mp3"] = "opus"
+    prefer_tier: Literal["flac_archive", "opus_daily"] = "flac_archive"
 
 
 def _get_config(request: Request) -> DjutaConfig:
@@ -498,3 +529,159 @@ def api_recent_play_events(
     with open_db(cfg.db_path) as con:
         items = repository.list_recent_play_events(con, limit=limit)
     return {"items": items}
+
+
+def _parse_exclude_ids(raw: str | None) -> list[int]:
+    if not raw or not raw.strip():
+        return []
+    ids: list[int] = []
+    for token in raw.split(","):
+        cleaned = token.strip()
+        if not cleaned:
+            continue
+        try:
+            val = int(cleaned)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"exclude_ids inválido: '{cleaned}'.") from exc
+        if val <= 0:
+            raise HTTPException(status_code=400, detail=f"exclude_ids debe contener enteros > 0: '{cleaned}'.")
+        ids.append(val)
+    return ids
+
+
+def _resolve_exports_dir(cfg: DjutaConfig) -> Path:
+    if cfg.covers_dir.name == "covers":
+        return (cfg.covers_dir.parent / "exports").resolve()
+    return (cfg.project_root / "data" / "exports").resolve()
+
+
+@router.get("/dj/next")
+def api_dj_next(
+    request: Request,
+    current_track_id: int | None = Query(default=None, ge=1),
+    mode: Literal["normal", "autodj", "study_bg", "sleep"] = Query(default="autodj"),
+    exclude_ids: str | None = Query(default=None, max_length=1000),
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+) -> dict[str, Any]:
+    """Devuelve la siguiente pista recomendada por el motor Auto-DJ armónico."""
+    cfg = _get_config(request)
+    parsed_excludes = _parse_exclude_ids(exclude_ids)
+    try:
+        with open_db(cfg.db_path) as con:
+            rec = recommend_next_track(
+                con,
+                current_track_id=current_track_id,
+                mode=mode,
+                exclude_ids=parsed_excludes,
+                prefer_tier=prefer_tier,
+            )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    if rec is None:
+        return {
+            "track": None,
+            "score": 0.0,
+            "compatibility_label": "Sin candidatas",
+            "reason": "No hay otra pista reproducible disponible",
+            "recommended_crossfade_s": 0.0,
+            "camelot_score": 0.0,
+            "bpm_score": 0.0,
+        }
+    return rec.to_dict()
+
+
+@router.post("/dj/plan")
+def api_dj_plan(
+    body: DjPlanRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Planifica una sesión ordenada de pistas con métricas de compatibilidad."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            plan = build_dj_plan(
+                con,
+                seed_track_id=body.seed_track_id,
+                count=body.count,
+                mode=body.mode,
+                crossfade_s=body.crossfade_s,
+                prefer_tier=body.prefer_tier,
+            )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return plan.to_dict()
+
+
+@router.post("/dj/export-mix")
+def api_dj_export_mix(
+    body: DjExportMixRequest,
+    request: Request,
+) -> JSONResponse:
+    """Exporta una mezcla continua con ffmpeg exclusivamente dentro de data/exports/."""
+    cfg = _get_config(request)
+    exports_dir = _resolve_exports_dir(cfg)
+    raw_name = body.filename if body.filename is not None else body.output
+
+    if raw_name is not None:
+        candidate_name = raw_name.strip()
+        if (
+            candidate_name
+            and "/" not in candidate_name
+            and "\\" not in candidate_name
+            and "." not in candidate_name
+        ):
+            candidate_name = f"{candidate_name}.{body.format}"
+    else:
+        ts_tag = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        candidate_name = f"djuta_mix_{ts_tag}.{body.format}"
+
+    try:
+        safe_out_path = resolve_safe_subpath(
+            exports_dir,
+            candidate_name,
+            allow_nested=False,
+            allowed_extensions=frozenset({f".{body.format}"}),
+        )
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    try:
+        ensure_ffmpeg_available()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    try:
+        with open_db(cfg.db_path) as con:
+            entries = resolve_mix_entries_from_db(
+                con,
+                media_root=cfg.media_root,
+                track_ids=body.track_ids,
+                seed_track_id=body.seed_track_id,
+                count=body.count,
+                mode=body.mode,
+                crossfade_s=body.crossfade_s,
+                prefer_tier=body.prefer_tier,
+            )
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    try:
+        result = export_mix_entries(
+            entries,
+            safe_out_path,
+            crossfade_s=body.crossfade_s,
+            fmt=body.format,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    payload = result.to_dict()
+    payload["exports_dir"] = str(exports_dir)
+    return JSONResponse(content=payload, status_code=201)

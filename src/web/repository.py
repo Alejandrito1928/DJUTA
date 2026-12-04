@@ -327,6 +327,50 @@ def _hydrate_tracks(
     return items
 
 
+_TRACK_SELECT_PREFIX = """
+        SELECT
+            t.track_id, t.canonical_title, t.original_release_year, t.duration_ms_canonical,
+            t.language_code, t.cover_hash, t.macro_genre_slug, t.media_kind, t.exclude_from_wrapped,
+            mg.display_name AS macro_genre_name,
+            mg.is_study_background AS is_study_background,
+            ca.dominant_hex, ca.accent_hex, ca.bg_dark_hex, ca.text_contrast_hex,
+            taf.bpm, taf.bpm_confidence, taf.camelot_code, taf.key_confidence,
+            taf.energy_normalized, taf.dynamic_range_lu,
+            ck.musical_key_name,
+            EXISTS(SELECT 1 FROM track_lyrics tl WHERE tl.track_id = t.track_id) AS has_any_lyrics,
+            EXISTS(
+                SELECT 1 FROM track_lyrics tl
+                WHERE tl.track_id = t.track_id
+                  AND (tl.is_synced_lrc = 1 OR tl.raw_lrc_text IS NOT NULL OR tl.plain_lyrics GLOB '*[[]*[0-9]:[0-9][0-9]*]*')
+            ) AS has_synced_lrc
+        FROM tracks t
+        LEFT JOIN macro_genres mg ON mg.macro_genre_slug = t.macro_genre_slug
+        LEFT JOIN cover_artworks ca ON ca.cover_hash = t.cover_hash
+        LEFT JOIN track_audio_features taf ON taf.track_id = t.track_id
+        LEFT JOIN camelot_keys ck ON ck.camelot_code = taf.camelot_code
+"""
+
+
+def list_all_playable_tracks(
+    con: sqlite3.Connection,
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+) -> list[dict[str, Any]]:
+    """Lista todas las pistas reproducibles del catálogo sin límite de paginación."""
+    rows = con.execute(
+        f"""
+        {_TRACK_SELECT_PREFIX}
+        WHERE EXISTS (
+            SELECT 1 FROM audio_files af
+            WHERE af.track_id = t.track_id AND af.is_available = 1
+        )
+        ORDER BY t.track_id ASC;
+        """
+    ).fetchall()
+    return _hydrate_tracks(con, rows, active_eq=active_eq, prefer_tier=prefer_tier)
+
+
 def list_tracks(
     con: sqlite3.Connection,
     *,

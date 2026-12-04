@@ -10,6 +10,7 @@ from pathlib import Path
 from src.analytics.audio_analyzer import analyze_pending_tracks
 from src.core.config import load_config
 from src.core.db import check_db, get_connection, init_db
+from src.dj.mix_exporter import export_mix_from_db
 from src.importers.exclusions import (
     add_exclusion_rule,
     set_artist_excluded,
@@ -222,6 +223,57 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Carpeta de miniaturas de carátulas (por defecto data/covers).",
     )
 
+    p_export = sub.add_parser(
+        "export-mix",
+        parents=[common],
+        help="Exporta una mezcla continua offline con ffmpeg (acrossfade equal-power) y tracklist.",
+    )
+    p_export.add_argument(
+        "--output",
+        required=True,
+        help="Ruta del archivo de audio de salida (también genera .txt y .cue hermanos).",
+    )
+    p_export.add_argument(
+        "--tracks",
+        default=None,
+        help="Lista ordenada de track_id separados por comas (ej. 1,2,3).",
+    )
+    p_export.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="track_id inicial para planificar automáticamente con Auto-DJ.",
+    )
+    p_export.add_argument(
+        "--count",
+        type=int,
+        default=5,
+        help="Cantidad de pistas a planificar si no se pasa --tracks (por defecto 5).",
+    )
+    p_export.add_argument(
+        "--mode",
+        default="autodj",
+        choices=["normal", "autodj", "study_bg", "sleep"],
+        help="Modo de selección Auto-DJ (por defecto autodj).",
+    )
+    p_export.add_argument(
+        "--crossfade",
+        type=float,
+        default=10.0,
+        help="Duración deseada del crossfade en segundos (por defecto 10.0).",
+    )
+    p_export.add_argument(
+        "--format",
+        default="opus",
+        choices=["opus", "flac", "mp3"],
+        help="Formato de exportación (opus, flac o mp3; por defecto opus).",
+    )
+    p_export.add_argument(
+        "--root",
+        default=None,
+        help="Ruta base MEDIA_ROOT personalizada.",
+    )
+
     return parser
 
 
@@ -297,7 +349,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  MEDIA_ROOT : {serve_cfg.media_root}")
         print(f"  Carátulas  : {serve_cfg.covers_dir}")
 
-        uvicorn.run(app, host=bind_host, port=int(args.port), log_level="info")
+        uvicorn.run(
+            app,
+            host=bind_host,
+            port=int(args.port),
+            log_level="info",
+            timeout_graceful_shutdown=2,
+        )
         return 0
 
     init_db(cfg.db_path, cfg.schema_path)
@@ -514,6 +572,63 @@ def main(argv: list[str] | None = None) -> int:
             )
             macro_str = ", ".join(f"{r['slug']}={r['cnt']}" for r in macro_rows) or "ninguno"
             print(f"  Macro-géneros    : {macro_str}")
+            return 0
+
+        if args.command == "export-mix":
+            if args.root:
+                r_path = Path(args.root)
+                media_root = (
+                    r_path.resolve()
+                    if r_path.is_absolute()
+                    else (cfg.project_root / r_path).resolve()
+                )
+            else:
+                media_root = cfg.media_root.resolve()
+
+            out_raw = Path(args.output)
+            out_path = out_raw if out_raw.is_absolute() else (cfg.project_root / out_raw).resolve()
+
+            parsed_tracks: list[int] | None = None
+            if args.tracks:
+                parsed_tracks = []
+                for token in str(args.tracks).split(","):
+                    cleaned = token.strip()
+                    if not cleaned:
+                        continue
+                    try:
+                        tid = int(cleaned)
+                    except ValueError:
+                        print(f"ERROR: track_id inválido en --tracks: '{cleaned}'", file=sys.stderr)
+                        return 2
+                    if tid <= 0:
+                        print(f"ERROR: track_id debe ser > 0: '{cleaned}'", file=sys.stderr)
+                        return 2
+                    parsed_tracks.append(tid)
+
+            try:
+                res = export_mix_from_db(
+                    con,
+                    media_root=media_root,
+                    output_path=out_path,
+                    track_ids=parsed_tracks,
+                    seed_track_id=args.seed,
+                    count=int(args.count),
+                    mode=args.mode,
+                    crossfade_s=float(args.crossfade),
+                    fmt=args.format,
+                )
+            except (RuntimeError, LookupError, ValueError, FileNotFoundError) as exc:
+                print(f"ERROR export-mix: {exc}", file=sys.stderr)
+                return 1
+
+            print(
+                f"MIX EXPORTADO OK | audio={res.audio_path} | formato={res.format} "
+                f"| pistas={len(res.tracks)} | duracion={res.total_duration_s:.2f}s"
+            )
+            print(f"  Tracklist (.txt): {res.tracklist_txt_path}")
+            print(f"  Cue sheet (.cue): {res.cue_path}")
+            for tr in res.tracks:
+                print(f"    {tr.position:02d}. [{tr.start_timestamp}] {tr.artist} - {tr.title}")
             return 0
     finally:
         con.close()

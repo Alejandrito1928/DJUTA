@@ -28,12 +28,24 @@
         Biblioteca
       </button>
 
-      <label class="top-control" title="Modo de escucha para Wrapped">
+      <label class="top-control" title="Modo de reproducción y Auto-DJ">
         <span class="sr-only">Modo de escucha</span>
         <select id="select-mode" aria-label="Modo de escucha">
+          <option value="autodj" selected>Modo: Auto-DJ</option>
           <option value="normal">Modo: Normal</option>
           <option value="study_bg">Modo: Estudio</option>
           <option value="sleep">Modo: Sueño</option>
+        </select>
+      </label>
+
+      <label class="top-control" title="Duración del crossfade equal-power">
+        <span class="sr-only">Crossfade</span>
+        <select id="select-crossfade" aria-label="Duración del crossfade">
+          <option value="0">Xfade: 0s</option>
+          <option value="4">Xfade: 4s</option>
+          <option value="8">Xfade: 8s</option>
+          <option value="10" selected>Xfade: 10s</option>
+          <option value="12">Xfade: 12s</option>
         </select>
       </label>
 
@@ -113,6 +125,10 @@
             <h3 id="incoming-title">—</h3>
             <p id="incoming-artist">—</p>
             <span class="harmonic-badge harmonic-badge-sm" id="incoming-harmonic">-- BPM · --</span>
+            <div class="incoming-compat-row">
+              <span class="compat-badge" id="incoming-compat-badge">Auto-DJ</span>
+              <span class="incoming-reason" id="incoming-reason"></span>
+            </div>
           </div>
         </div>
         <button type="button" class="incoming-skip-btn" id="btn-skip-incoming">
@@ -203,7 +219,8 @@
     </div>
   </div>
 
-  <audio id="audio-player" preload="metadata" crossorigin="same-origin"></audio>
+  <audio id="audio-deck-a" preload="metadata" crossorigin="same-origin"></audio>
+  <audio id="audio-deck-b" preload="auto" crossorigin="same-origin"></audio>
   <script src="/static/app.js" defer></script>
 </body>
 </html>
