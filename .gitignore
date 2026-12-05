@@ -23,3 +23,16 @@ __pycache__/
 
 # Exportaciones generadas para Obsidian (fuera de Git)
 exports_obsidian/*.md
+
+# Backups locales y archivos comprimidos (nunca subir a GitHub)
+Musica_Backups/
+*.zip
+*.rar
+*.7z
+
+# Otros formatos de audio, portadas sueltas y letras
+*.mp3
+*.m4a
+*.aac
+*.ogg
+*.lrc
