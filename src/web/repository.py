@@ -302,6 +302,7 @@ def _hydrate_tracks(
                 "language_code": row["language_code"],
                 "media_kind": str(row["media_kind"]),
                 "exclude_from_wrapped": bool(int(row["exclude_from_wrapped"])),
+                "exclude_from_stats": bool(int(row["exclude_from_wrapped"])),
                 "macro_genre_slug": row["macro_genre_slug"],
                 "macro_genre_name": row["macro_genre_name"],
                 "is_study_background": bool(int(row["is_study_background"] or 0)),
@@ -371,6 +372,30 @@ def list_all_playable_tracks(
     return _hydrate_tracks(con, rows, active_eq=active_eq, prefer_tier=prefer_tier)
 
 
+_TRACK_SORT_ORDER_BY: dict[str, str] = {
+    "title": "lower(t.canonical_title) ASC, t.track_id ASC",
+    "artist_album": """
+        lower(COALESCE((
+            SELECT ar.canonical_name FROM track_artists ta
+            JOIN artists ar ON ar.artist_id = ta.artist_id
+            WHERE ta.track_id = t.track_id AND ta.artist_role = 'primary'
+            ORDER BY ta.billing_order ASC, ar.artist_id ASC LIMIT 1
+        ), 'zzz')) ASC,
+        lower(COALESCE((
+            SELECT al.album_title FROM album_tracks at
+            JOIN albums al ON al.album_id = at.album_id
+            WHERE at.track_id = t.track_id
+            ORDER BY CASE al.album_type WHEN 'album' THEN 1 WHEN 'ep' THEN 2 WHEN 'single' THEN 3 ELSE 4 END ASC,
+                     COALESCE(al.release_year, 9999) ASC, al.album_id ASC LIMIT 1
+        ), 'zzz')) ASC,
+        lower(t.canonical_title) ASC, t.track_id ASC
+    """,
+    "bpm_asc": "CASE WHEN taf.bpm IS NULL THEN 1 ELSE 0 END ASC, taf.bpm ASC, lower(t.canonical_title) ASC, t.track_id ASC",
+    "bpm_desc": "CASE WHEN taf.bpm IS NULL THEN 1 ELSE 0 END ASC, taf.bpm DESC, lower(t.canonical_title) ASC, t.track_id ASC",
+    "recent": "t.created_at_utc DESC, t.track_id DESC",
+}
+
+
 def list_tracks(
     con: sqlite3.Connection,
     *,
@@ -378,12 +403,19 @@ def list_tracks(
     q: str | None = None,
     macro_genre: str | None = None,
     album_id: int | None = None,
+    artist: str | None = None,
+    album: str | None = None,
+    camelot: str | None = None,
+    bpm_min: float | None = None,
+    bpm_max: float | None = None,
+    exclude_study: bool = False,
+    sort: str = "title",
     playable_only: bool = True,
     prefer_tier: str = "flac_archive",
-    limit: int = 200,
+    limit: int = 50,
     offset: int = 0,
 ) -> dict[str, Any]:
-    """Lista pistas del catálogo con búsqueda, macro-género, álbum, BPM/Camelot y paleta."""
+    """Lista pistas del catálogo con búsqueda, facetas, ordenación, paginación y paleta."""
     where_clauses: list[str] = ["1 = 1"]
     params: list[Any] = []
 
@@ -399,6 +431,41 @@ def list_tracks(
             "EXISTS (SELECT 1 FROM album_tracks at WHERE at.track_id = t.track_id AND at.album_id = ?)"
         )
         params.append(album_id)
+    if artist and artist.strip():
+        where_clauses.append(
+            """
+            EXISTS (
+                SELECT 1 FROM track_artists ta
+                JOIN artists ar ON ar.artist_id = ta.artist_id
+                WHERE ta.track_id = t.track_id AND lower(ar.canonical_name) LIKE ?
+            )
+            """
+        )
+        params.append(f"%{artist.strip().lower()}%")
+    if album and album.strip():
+        where_clauses.append(
+            """
+            EXISTS (
+                SELECT 1 FROM album_tracks at
+                JOIN albums al ON al.album_id = at.album_id
+                WHERE at.track_id = t.track_id AND lower(al.album_title) LIKE ?
+            )
+            """
+        )
+        params.append(f"%{album.strip().lower()}%")
+    if camelot and camelot.strip():
+        where_clauses.append("taf.camelot_code = ?")
+        params.append(camelot.strip().upper())
+    if bpm_min is not None:
+        where_clauses.append("taf.bpm IS NOT NULL AND taf.bpm >= ?")
+        params.append(float(bpm_min))
+    if bpm_max is not None:
+        where_clauses.append("taf.bpm IS NOT NULL AND taf.bpm <= ?")
+        params.append(float(bpm_max))
+    if exclude_study:
+        where_clauses.append(
+            "t.exclude_from_wrapped = 0 AND COALESCE(mg.is_study_background, 0) = 0 AND t.media_kind != 'ambient_noise'"
+        )
     if q and q.strip():
         like = f"%{q.strip().lower()}%"
         where_clauses.append(
@@ -423,13 +490,20 @@ def list_tracks(
     where_sql = " AND ".join(where_clauses)
     total = int(
         con.execute(
-            f"SELECT COUNT(*) FROM tracks t WHERE {where_sql};",
+            f"""
+            SELECT COUNT(*)
+            FROM tracks t
+            LEFT JOIN macro_genres mg ON mg.macro_genre_slug = t.macro_genre_slug
+            LEFT JOIN track_audio_features taf ON taf.track_id = t.track_id
+            WHERE {where_sql};
+            """,
             params,
         ).fetchone()[0]
     )
 
-    safe_limit = max(1, min(500, int(limit)))
+    safe_limit = max(1, min(300, int(limit)))
     safe_offset = max(0, int(offset))
+    order_sql = _TRACK_SORT_ORDER_BY.get(sort, _TRACK_SORT_ORDER_BY["title"])
 
     rows = con.execute(
         f"""
@@ -454,7 +528,7 @@ def list_tracks(
         LEFT JOIN track_audio_features taf ON taf.track_id = t.track_id
         LEFT JOIN camelot_keys ck ON ck.camelot_code = taf.camelot_code
         WHERE {where_sql}
-        ORDER BY lower(t.canonical_title) ASC, t.track_id ASC
+        ORDER BY {order_sql}
         LIMIT ? OFFSET ?;
         """,
         [*params, safe_limit, safe_offset],
@@ -465,7 +539,122 @@ def list_tracks(
         "total": total,
         "limit": safe_limit,
         "offset": safe_offset,
+        "has_more": (safe_offset + len(items)) < total,
         "items": items,
+    }
+
+
+def get_library_facets(
+    con: sqlite3.Connection,
+    *,
+    playable_only: bool = True,
+) -> dict[str, Any]:
+    """Devuelve facetas ordenadas desde SQLite (artistas, álbumes, Camelot y rango BPM)."""
+    artists_where = (
+        "WHERE EXISTS (SELECT 1 FROM audio_files af WHERE af.track_id = ta.track_id AND af.is_available = 1)"
+        if playable_only
+        else ""
+    )
+    artist_rows = con.execute(
+        f"""
+        SELECT DISTINCT ar.canonical_name
+        FROM track_artists ta
+        JOIN artists ar ON ar.artist_id = ta.artist_id
+        {artists_where}
+        ORDER BY lower(ar.canonical_name) ASC, ar.canonical_name ASC;
+        """
+    ).fetchall()
+
+    albums_where = (
+        "WHERE EXISTS (SELECT 1 FROM audio_files af WHERE af.track_id = at.track_id AND af.is_available = 1)"
+        if playable_only
+        else ""
+    )
+    album_rows = con.execute(
+        f"""
+        SELECT DISTINCT al.album_title
+        FROM album_tracks at
+        JOIN albums al ON al.album_id = at.album_id
+        {albums_where}
+        ORDER BY lower(al.album_title) ASC, al.album_title ASC;
+        """
+    ).fetchall()
+
+    features_where = (
+        "WHERE EXISTS (SELECT 1 FROM audio_files af WHERE af.track_id = taf.track_id AND af.is_available = 1)"
+        if playable_only
+        else ""
+    )
+    camelot_rows = con.execute(
+        f"""
+        SELECT DISTINCT taf.camelot_code
+        FROM track_audio_features taf
+        JOIN camelot_keys ck ON ck.camelot_code = taf.camelot_code
+        {features_where}
+        ORDER BY ck.wheel_number ASC, ck.wheel_letter ASC;
+        """
+    ).fetchall()
+
+    bpm_cond = "taf.bpm IS NOT NULL"
+    if playable_only:
+        bpm_cond += " AND EXISTS (SELECT 1 FROM audio_files af WHERE af.track_id = taf.track_id AND af.is_available = 1)"
+    bpm_row = con.execute(
+        f"""
+        SELECT MIN(taf.bpm) AS min_bpm, MAX(taf.bpm) AS max_bpm
+        FROM track_audio_features taf
+        WHERE {bpm_cond};
+        """
+    ).fetchone()
+
+    min_bpm = bpm_row["min_bpm"] if bpm_row is not None else None
+    max_bpm = bpm_row["max_bpm"] if bpm_row is not None else None
+
+    return {
+        "artists": [str(r["canonical_name"]) for r in artist_rows],
+        "albums": [str(r["album_title"]) for r in album_rows],
+        "camelot_keys": [str(r["camelot_code"]) for r in camelot_rows],
+        "bpm_range": {
+            "min": round(float(min_bpm), 1) if min_bpm is not None else None,
+            "max": round(float(max_bpm), 1) if max_bpm is not None else None,
+        },
+    }
+
+
+def update_track_stats_policy(
+    con: sqlite3.Connection,
+    track_id: int,
+    *,
+    exclude_from_wrapped: bool,
+) -> dict[str, Any] | None:
+    """Marca o desmarca una pista concreta como excluida de estadísticas (Estudio/Piano)."""
+    row = con.execute(
+        """
+        SELECT t.track_id, t.canonical_title, mg.is_study_background
+        FROM tracks t
+        LEFT JOIN macro_genres mg ON mg.macro_genre_slug = t.macro_genre_slug
+        WHERE t.track_id = ?
+        LIMIT 1;
+        """,
+        (track_id,),
+    ).fetchone()
+    if row is None:
+        return None
+
+    flag_int = 1 if exclude_from_wrapped else 0
+    with con:
+        con.execute(
+            "UPDATE tracks SET exclude_from_wrapped = ? WHERE track_id = ?;",
+            (flag_int, track_id),
+        )
+
+    is_study_bg = bool(int(row["is_study_background"] or 0))
+    return {
+        "track_id": int(row["track_id"]),
+        "title": str(row["canonical_title"]),
+        "exclude_from_wrapped": bool(exclude_from_wrapped),
+        "exclude_from_stats": bool(exclude_from_wrapped),
+        "is_study_background": is_study_bg,
+        "effective_excluded_from_stats": bool(exclude_from_wrapped) or is_study_bg,
     }
 
 
@@ -738,6 +927,7 @@ def record_play_event(
             t.track_id,
             t.canonical_title,
             t.duration_ms_canonical,
+            t.exclude_from_wrapped,
             mg.is_study_background,
             (
                 SELECT ar.canonical_name
@@ -829,6 +1019,14 @@ def record_play_event(
     reason_start = payload.get("reason_start")
     reason_end = payload.get("reason_end")
 
+    wrapped_override: int | None
+    if payload.get("wrapped_override") is not None:
+        wrapped_override = 1 if int(payload["wrapped_override"]) == 1 else 0
+    elif payload.get("exclude_from_stats") is True:
+        wrapped_override = 0
+    else:
+        wrapped_override = None
+
     with con:
         device_id = get_or_create_device(
             con,
@@ -845,7 +1043,7 @@ def record_play_event(
                 listening_mode, telemetry_source, reason_start, reason_end,
                 is_skipped, is_shuffle, is_offline, wrapped_override, dedup_signature
             )
-            VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?);
+            VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 track_id,
@@ -862,6 +1060,7 @@ def record_play_event(
                 is_skipped,
                 is_shuffle,
                 is_offline,
+                wrapped_override,
                 dedup_signature,
             ),
         )
@@ -870,11 +1069,26 @@ def record_play_event(
             event_id = int(cur.lastrowid)
         else:
             existing = con.execute(
-                "SELECT event_id, listening_mode FROM play_events WHERE dedup_signature = ? LIMIT 1;",
+                "SELECT event_id, listening_mode, wrapped_override FROM play_events WHERE dedup_signature = ? LIMIT 1;",
                 (dedup_signature,),
             ).fetchone()
             event_id = int(existing["event_id"])
             listening_mode = str(existing["listening_mode"])
+            wrapped_override = (
+                int(existing["wrapped_override"])
+                if existing["wrapped_override"] is not None
+                else None
+            )
+
+    enriched = con.execute(
+        "SELECT include_in_wrapped FROM v_play_events_enriched WHERE event_id = ? LIMIT 1;",
+        (event_id,),
+    ).fetchone()
+    include_in_wrapped = (
+        bool(int(enriched["include_in_wrapped"]))
+        if enriched is not None
+        else (listening_mode == "normal" and int(track_row["exclude_from_wrapped"] or 0) == 0)
+    )
 
     return {
         "inserted": inserted,
@@ -883,6 +1097,9 @@ def record_play_event(
         "dedup_signature": dedup_signature,
         "played_at_utc": played_at_utc,
         "listening_mode": listening_mode,
+        "wrapped_override": wrapped_override,
+        "include_in_wrapped": include_in_wrapped,
+        "excluded_from_stats": not include_in_wrapped,
     }
 
 

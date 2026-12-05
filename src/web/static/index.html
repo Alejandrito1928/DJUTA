@@ -31,38 +31,79 @@
       <label class="top-control" title="Modo de reproducción y Auto-DJ">
         <span class="sr-only">Modo de escucha</span>
         <select id="select-mode" aria-label="Modo de escucha">
-          <option value="autodj" selected>Modo: Auto-DJ</option>
           <option value="normal">Modo: Normal</option>
-          <option value="study_bg">Modo: Estudio</option>
-          <option value="sleep">Modo: Sueño</option>
+          <option value="autodj" selected>Modo: Auto-DJ</option>
+          <option value="study_bg">Modo: Estudio / Sin stats</option>
+          <option value="sleep">Modo: Sueño (Sin stats)</option>
         </select>
       </label>
 
-      <label class="top-control" title="Duración del crossfade equal-power">
-        <span class="sr-only">Crossfade</span>
-        <select id="select-crossfade" aria-label="Duración del crossfade">
-          <option value="0">Xfade: 0s</option>
-          <option value="4">Xfade: 4s</option>
-          <option value="8">Xfade: 8s</option>
-          <option value="10" selected>Xfade: 10s</option>
-          <option value="12">Xfade: 12s</option>
-        </select>
-      </label>
-
-      <label class="top-control" title="Perfil de ecualización AutoEQ">
-        <span class="sr-only">Perfil EQ</span>
-        <select id="select-eq" aria-label="Perfil EQ">
-          <option value="flat">EQ: Plano</option>
-        </select>
-      </label>
-
-      <span class="lufs-pill" id="lufs-pill" title="Objetivo unificado R128/ReplayGain">-18 LUFS</span>
+      <button
+        type="button"
+        class="top-btn top-btn-icon"
+        id="btn-settings"
+        title="Ajustes de audio y visuales"
+        aria-label="Ajustes"
+        aria-expanded="false"
+        aria-controls="settings-popover"
+      >
+        ⚙
+      </button>
 
       <button type="button" class="top-btn top-btn-icon" id="btn-fullscreen" title="Modo ventana / pantalla limpia (F11)" aria-label="Pantalla limpia" aria-pressed="false">
         ⛶ Pantalla limpia
       </button>
     </nav>
   </header>
+
+  <!-- Popover desplegable de Ajustes (⚙) -->
+  <div class="settings-popover hidden" id="settings-popover" role="dialog" aria-label="Ajustes">
+    <div class="settings-header">
+      <h2>Ajustes</h2>
+      <button type="button" class="close-btn close-btn-sm" id="btn-close-settings" aria-label="Cerrar ajustes">✕</button>
+    </div>
+
+    <div class="settings-field">
+      <label for="select-eq">Perfil AutoEQ</label>
+      <select id="select-eq" aria-label="Perfil EQ">
+        <option value="flat">Plano (Referencia)</option>
+      </select>
+    </div>
+
+    <div class="settings-field">
+      <label for="select-crossfade">Crossfade equal-power</label>
+      <select id="select-crossfade" aria-label="Duración del crossfade">
+        <option value="0">0s (Sin mezcla)</option>
+        <option value="4">4s</option>
+        <option value="8">8s</option>
+        <option value="10" selected>10s (Recomendado)</option>
+        <option value="12">12s</option>
+      </select>
+    </div>
+
+    <div class="settings-field">
+      <label for="select-river-mode">Río de color animado</label>
+      <select id="select-river-mode" aria-label="Modo del río de color">
+        <option value="auto" selected>Auto (según sistema)</option>
+        <option value="always">Siempre activo</option>
+        <option value="paused">Pausado</option>
+      </select>
+    </div>
+
+    <div class="settings-row">
+      <span class="settings-row-label">Normalización</span>
+      <span class="lufs-pill" id="lufs-pill" title="Objetivo unificado R128/ReplayGain">Objetivo: -18 LUFS</span>
+    </div>
+
+    <div class="settings-divider"></div>
+
+    <div class="settings-field">
+      <button type="button" class="settings-toggle-btn" id="btn-toggle-track-stats" disabled>
+        Excluir pista actual de estadísticas (Estudio/Piano)
+      </button>
+      <p class="settings-hint" id="track-stats-hint">Ninguna pista seleccionada.</p>
+    </div>
+  </div>
 
   <!-- Contenedor principal de 4 zonas -->
   <main class="stage-grid" id="stage-grid">
@@ -86,6 +127,7 @@
         <div class="harmonic-row">
           <span class="harmonic-badge" id="current-harmonic">-- BPM · --</span>
           <span class="macro-badge" id="current-macro-badge">Local-First</span>
+          <span class="stats-badge hidden" id="current-stats-badge" title="Excluida de estadísticas y rankings">Sin stats</span>
         </div>
       </div>
 
@@ -212,10 +254,36 @@
           <button type="button" class="tab-btn active" data-tab="tracks" id="tab-tracks">Pistas</button>
           <button type="button" class="tab-btn" data-tab="albums" id="tab-albums">Álbumes</button>
         </div>
+        <div class="drawer-facet-grid" id="drawer-facet-grid">
+          <select id="filter-artist" class="facet-select" aria-label="Filtrar por artista">
+            <option value="">Todos los artistas</option>
+          </select>
+          <select id="filter-album" class="facet-select" aria-label="Filtrar por álbum">
+            <option value="">Todos los álbumes</option>
+          </select>
+          <select id="filter-camelot" class="facet-select" aria-label="Filtrar por clave Camelot">
+            <option value="">Camelot: Todas</option>
+          </select>
+          <select id="filter-sort" class="facet-select" aria-label="Ordenar biblioteca">
+            <option value="title" selected>Orden: Título A-Z</option>
+            <option value="artist_album">Orden: Artista / Álbum</option>
+            <option value="bpm_asc">Orden: BPM ↑</option>
+            <option value="bpm_desc">Orden: BPM ↓</option>
+            <option value="recent">Orden: Recientes</option>
+          </select>
+        </div>
         <div class="genre-chips" id="genre-chips"></div>
+        <div class="drawer-status-bar">
+          <span class="drawer-counter" id="library-counter">Mostrando 0 de 0</span>
+          <button type="button" class="clear-filters-btn hidden" id="btn-clear-filters">Limpiar filtros</button>
+        </div>
       </div>
 
       <div class="drawer-list" id="drawer-list"></div>
+
+      <div class="drawer-footer">
+        <button type="button" class="load-more-btn hidden" id="btn-load-more">Cargar más</button>
+      </div>
     </div>
   </div>
 

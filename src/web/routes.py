@@ -80,6 +80,15 @@ class PlayEventCreate(BaseModel):
     is_skipped: bool = False
     is_shuffle: bool = False
     is_offline: bool = True
+    exclude_from_stats: bool | None = None
+    wrapped_override: Literal[0, 1] | None = None
+
+
+class TrackStatsPolicyUpdate(BaseModel):
+    """Actualiza la política de exclusión de estadísticas/Wrapped de una pista."""
+
+    exclude_from_stats: bool | None = None
+    exclude_from_wrapped: bool | None = None
 
 
 class DjPlanRequest(BaseModel):
@@ -226,12 +235,19 @@ def api_list_tracks(
     q: str | None = Query(default=None, max_length=200),
     macro_genre: str | None = Query(default=None, max_length=80),
     album_id: int | None = Query(default=None, ge=1),
+    artist: str | None = Query(default=None, max_length=200),
+    album: str | None = Query(default=None, max_length=200),
+    camelot: str | None = Query(default=None, max_length=8),
+    bpm_min: float | None = Query(default=None, ge=0.0, le=400.0),
+    bpm_max: float | None = Query(default=None, ge=0.0, le=400.0),
+    exclude_study: bool = Query(default=False),
+    sort: Literal["title", "artist_album", "bpm_asc", "bpm_desc", "recent"] = Query(default="title"),
     playable_only: bool = Query(default=True),
     prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
-    limit: int = Query(default=200, ge=1, le=500),
+    limit: int = Query(default=50, ge=1, le=300),
     offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    """Lista pistas reproducibles o completas con metadatos acústicos y paleta HSL."""
+    """Lista pistas reproducibles o completas con filtros, facetas, paginación y paleta HSL."""
     cfg = _get_config(request)
     with open_db(cfg.db_path) as con:
         active_eq = get_active_eq_profile(con)
@@ -241,11 +257,29 @@ def api_list_tracks(
             q=q,
             macro_genre=macro_genre,
             album_id=album_id,
+            artist=artist,
+            album=album,
+            camelot=camelot,
+            bpm_min=bpm_min,
+            bpm_max=bpm_max,
+            exclude_study=exclude_study,
+            sort=sort,
             playable_only=playable_only,
             prefer_tier=prefer_tier,
             limit=limit,
             offset=offset,
         )
+
+
+@router.get("/library/facets")
+def api_library_facets(
+    request: Request,
+    playable_only: bool = Query(default=True),
+) -> dict[str, Any]:
+    """Devuelve artistas, álbumes, claves Camelot y rango BPM ordenados desde SQLite."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        return repository.get_library_facets(con, playable_only=playable_only)
 
 
 @router.get("/tracks/{track_id}")
@@ -281,6 +315,45 @@ def api_get_track_lyrics(
     if lyrics is None:
         raise HTTPException(status_code=404, detail="Pista no encontrada.")
     return lyrics
+
+
+@router.patch("/tracks/{track_id}/stats-policy")
+def api_update_track_stats_policy(
+    track_id: int,
+    body: TrackStatsPolicyUpdate,
+    request: Request,
+) -> dict[str, Any]:
+    """Marca o desmarca una pista como excluida de estadísticas (Estudio/Piano)."""
+    if body.exclude_from_stats is None and body.exclude_from_wrapped is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Debes indicar exclude_from_stats o exclude_from_wrapped.",
+        )
+    if (
+        body.exclude_from_stats is not None
+        and body.exclude_from_wrapped is not None
+        and body.exclude_from_stats != body.exclude_from_wrapped
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="exclude_from_stats y exclude_from_wrapped no pueden contradecirse.",
+        )
+
+    target_flag = (
+        bool(body.exclude_from_stats)
+        if body.exclude_from_stats is not None
+        else bool(body.exclude_from_wrapped)
+    )
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        updated = repository.update_track_stats_policy(
+            con,
+            track_id,
+            exclude_from_wrapped=target_flag,
+        )
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Pista no encontrada.")
+    return updated
 
 
 @router.get("/albums")
