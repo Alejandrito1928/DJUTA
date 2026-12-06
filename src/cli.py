@@ -9,6 +9,7 @@ from pathlib import Path
 
 from src.analytics.audio_analyzer import analyze_pending_tracks, recalculate_lufs_library
 from src.analytics.genre_lookup import auto_tag_tracks_genres
+from src.analytics.mix_renderer import render_mix_set_from_db
 from src.core.config import load_config
 from src.core.db import check_db, get_connection, init_db
 from src.dj.mix_exporter import export_mix_from_db
@@ -326,6 +327,34 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Formato de exportación (opus, flac o mp3; por defecto opus).",
     )
     p_export.add_argument(
+        "--root",
+        default=None,
+        help="Ruta base MEDIA_ROOT personalizada.",
+    )
+
+    p_export_set = sub.add_parser(
+        "export-set",
+        parents=[common],
+        help="Renderiza en CPU un setlist guardado (mix_sets) aplicando curvas, Bass Swap y -18 LUFS.",
+    )
+    p_export_set.add_argument(
+        "--set-id",
+        type=int,
+        required=True,
+        help="ID del setlist en mix_sets.",
+    )
+    p_export_set.add_argument(
+        "--format",
+        default="wav",
+        choices=["wav", "flac", "mp3"],
+        help="Formato de exportación (wav, flac o mp3; por defecto wav).",
+    )
+    p_export_set.add_argument(
+        "--output-dir",
+        default=None,
+        help="Carpeta destino (por defecto exports/mixes).",
+    )
+    p_export_set.add_argument(
         "--root",
         default=None,
         help="Ruta base MEDIA_ROOT personalizada.",
@@ -745,6 +774,46 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  Cue sheet (.cue): {res.cue_path}")
             for tr in res.tracks:
                 print(f"    {tr.position:02d}. [{tr.start_timestamp}] {tr.artist} - {tr.title}")
+            return 0
+
+        if args.command == "export-set":
+            if args.root:
+                r_path = Path(args.root)
+                media_root = (
+                    r_path.resolve()
+                    if r_path.is_absolute()
+                    else (cfg.project_root / r_path).resolve()
+                )
+            else:
+                media_root = cfg.media_root.resolve()
+
+            if args.output_dir:
+                o_path = Path(args.output_dir)
+                output_dir = (
+                    o_path.resolve()
+                    if o_path.is_absolute()
+                    else (cfg.project_root / o_path).resolve()
+                )
+            else:
+                output_dir = (cfg.project_root / "exports" / "mixes").resolve()
+
+            try:
+                res_set = render_mix_set_from_db(
+                    con,
+                    set_id=int(args.set_id),
+                    media_root=media_root,
+                    output_dir=output_dir,
+                    fmt=args.format,
+                )
+            except (RuntimeError, LookupError, ValueError, FileNotFoundError) as exc:
+                print(f"ERROR export-set: {exc}", file=sys.stderr)
+                return 1
+
+            print(
+                f"SETLIST EXPORTADO OK | set_id={res_set['set_id']} | archivo={res_set['output_path']} "
+                f"| formato={res_set['format']} | pistas={res_set['track_count']} "
+                f"| duracion={res_set['duration_sec']:.2f}s"
+            )
             return 0
     finally:
         con.close()

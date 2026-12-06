@@ -597,3 +597,155 @@ def parse_transition_curve(raw_json: str | None) -> list[list[float]] | None:
         return sanitize_transition_curve(raw_json)
     except ValueError:
         return None
+
+
+DEFAULT_SAME_LANGUAGE_BONUS = 6.0
+
+
+def evaluate_setlist_link(
+    track_a: dict[str, Any],
+    track_b: dict[str, Any],
+    *,
+    language_bonus: float = DEFAULT_SAME_LANGUAGE_BONUS,
+) -> dict[str, Any]:
+    """Evalúa enlace dirigido A → B combinando Camelot/BPM/género y afinidad moderada de idioma."""
+    ev = evaluate_track_compatibility(track_a, track_b)
+    lang_a = str(track_a.get("language") or "unknown").strip().lower()
+    lang_b = str(track_b.get("language") or "unknown").strip().lower()
+    same_language = bool(lang_a and lang_a != "unknown" and lang_a == lang_b)
+    bonus = round(float(language_bonus), 1) if same_language else 0.0
+    final_score = round(min(100.0, max(0.0, ev.score + bonus)), 1)
+
+    reason = ev.reason
+    if same_language:
+        reason = f"{reason} · Mismo idioma ({lang_a.upper()})"
+
+    payload = ev.to_dict()
+    payload.update(
+        {
+            "from_track_id": track_a.get("track_id"),
+            "to_track_id": track_b.get("track_id"),
+            "base_score": ev.score,
+            "language_bonus": bonus,
+            "same_language": same_language,
+            "language_a": lang_a or "unknown",
+            "language_b": lang_b or "unknown",
+            "score": final_score,
+            "reason": reason,
+        }
+    )
+    return payload
+
+
+def _path_score(order: Sequence[int], pair_eval: dict[tuple[int, int], dict[str, Any]]) -> float:
+    return sum(float(pair_eval[(order[i], order[i + 1])]["score"]) for i in range(len(order) - 1))
+
+
+def optimize_setlist_order(
+    tracks: Sequence[dict[str, Any]],
+    *,
+    keep_first: bool = True,
+    language_bonus: float = DEFAULT_SAME_LANGUAGE_BONUS,
+) -> dict[str, Any]:
+    """Calcula una secuencia armónica greedy + búsqueda local (2-opt / Or-opt-1) sobre índices."""
+    n = len(tracks)
+    if n == 0:
+        return {
+            "ordered_indices": [],
+            "ordered_tracks": [],
+            "links": [],
+            "total_score": 0.0,
+            "average_score": 0.0,
+        }
+    if n == 1:
+        return {
+            "ordered_indices": [0],
+            "ordered_tracks": [tracks[0]],
+            "links": [],
+            "total_score": 0.0,
+            "average_score": 0.0,
+        }
+
+    pair_eval: dict[tuple[int, int], dict[str, Any]] = {}
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                continue
+            pair_eval[(i, j)] = evaluate_setlist_link(
+                tracks[i],
+                tracks[j],
+                language_bonus=language_bonus,
+            )
+
+    def _greedy_from(start_idx: int) -> list[int]:
+        order = [start_idx]
+        remaining = [idx for idx in range(n) if idx != start_idx]
+        while remaining:
+            cur = order[-1]
+            best_next = max(
+                remaining,
+                key=lambda cand_idx: (
+                    float(pair_eval[(cur, cand_idx)]["score"]),
+                    float(pair_eval[(cur, cand_idx)]["camelot_score"]),
+                    float(pair_eval[(cur, cand_idx)]["bpm_score"]),
+                    -cand_idx,
+                ),
+            )
+            order.append(best_next)
+            remaining.remove(best_next)
+        return order
+
+    start_candidates = [0] if keep_first else list(range(n))
+    best_order = _greedy_from(start_candidates[0])
+    best_total = _path_score(best_order, pair_eval)
+    for start_idx in start_candidates[1:]:
+        cand_order = _greedy_from(start_idx)
+        cand_total = _path_score(cand_order, pair_eval)
+        if cand_total > best_total + 1e-6:
+            best_order = cand_order
+            best_total = cand_total
+
+    min_mutable_pos = 1 if keep_first else 0
+    for _ in range(20):
+        improved = False
+
+        # 2-opt segment reversal
+        for i in range(min_mutable_pos, n - 1):
+            for j in range(i + 1, n):
+                cand = best_order[:i] + list(reversed(best_order[i : j + 1])) + best_order[j + 1 :]
+                cand_total = _path_score(cand, pair_eval)
+                if cand_total > best_total + 1e-6:
+                    best_order = cand
+                    best_total = cand_total
+                    improved = True
+
+        # Or-opt-1 single-item relocation
+        for i in range(min_mutable_pos, n):
+            node = best_order[i]
+            rest = best_order[:i] + best_order[i + 1 :]
+            for pos in range(min_mutable_pos, len(rest) + 1):
+                if pos == i:
+                    continue
+                cand = rest[:pos] + [node] + rest[pos:]
+                cand_total = _path_score(cand, pair_eval)
+                if cand_total > best_total + 1e-6:
+                    best_order = cand
+                    best_total = cand_total
+                    improved = True
+                    break
+            if improved:
+                break
+
+        if not improved:
+            break
+
+    links = [pair_eval[(best_order[k], best_order[k + 1])] for k in range(n - 1)]
+    total_score = round(sum(float(link["score"]) for link in links), 1)
+    average_score = round(total_score / max(1, len(links)), 1)
+    return {
+        "ordered_indices": best_order,
+        "ordered_tracks": [tracks[idx] for idx in best_order],
+        "links": links,
+        "total_score": total_score,
+        "average_score": average_score,
+    }

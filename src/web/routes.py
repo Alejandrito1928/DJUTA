@@ -19,6 +19,7 @@ from src.analytics.mix_engine import (
     fallback_waveform_peaks,
     get_transition_curve_presets,
 )
+from src.analytics.mix_renderer import MixExportJobManager
 from src.core.config import DjutaConfig
 from src.core.db import open_db
 from src.dj.autodj import build_dj_plan, recommend_next_track
@@ -192,6 +193,57 @@ class MixTransitionCreate(BaseModel):
     bpm_sync: bool = False
     compatibility_score: float | None = Field(default=None, ge=0.0, le=100.0)
     notes: str | None = Field(default=None, max_length=500)
+
+
+class MixSetItemInput(BaseModel):
+    """Ítem ordenado dentro de un setlist de Mix Studio."""
+
+    track_id: int = Field(..., gt=0)
+    transition_id: int | None = Field(default=None, gt=0)
+    out_point_sec: float | None = Field(default=None, ge=0.0)
+    in_point_sec: float | None = Field(default=None, ge=0.0)
+    crossfade_sec: float | None = Field(default=None, ge=0.0, le=60.0)
+    overlap_bars: Literal[0, 2, 4, 8] | None = None
+    transition_preset: Literal["late_vocal_cut", "equal_power", "drop_swap", "smooth_in", "custom"] | None = None
+    deck_a_curve_json: str | list[list[float]] | None = None
+    deck_b_curve_json: str | list[list[float]] | None = None
+    bass_swap: bool | None = None
+    bpm_sync: bool | None = None
+
+
+class MixSetCreateRequest(BaseModel):
+    """Payload para crear un nuevo setlist en SQLite 3FN."""
+
+    name: str = Field(..., min_length=1, max_length=140)
+    notes: str | None = Field(default=None, max_length=500)
+    default_overlap_bars: Literal[0, 2, 4, 8] = 4
+    default_preset: Literal["late_vocal_cut", "equal_power", "drop_swap", "smooth_in", "custom"] = "equal_power"
+    default_bass_swap: bool = False
+    items: list[MixSetItemInput] = Field(default_factory=list)
+
+
+class MixSetUpdateRequest(BaseModel):
+    """Payload para actualizar nombre/ajustes o reemplazar ítems de un setlist."""
+
+    name: str | None = Field(default=None, min_length=1, max_length=140)
+    notes: str | None = Field(default=None, max_length=500)
+    default_overlap_bars: Literal[0, 2, 4, 8] | None = None
+    default_preset: Literal["late_vocal_cut", "equal_power", "drop_swap", "smooth_in", "custom"] | None = None
+    default_bass_swap: bool | None = None
+    items: list[MixSetItemInput] | None = None
+
+
+class MixSetOptimizeRequest(BaseModel):
+    """Opciones para optimización armónica de un setlist."""
+
+    keep_first: bool = True
+
+
+class MixSetExportRequest(BaseModel):
+    """Opciones para lanzar una exportación de audio en segundo plano."""
+
+    format: Literal["wav", "flac", "mp3"] = "wav"
+    prefer_tier: Literal["flac_archive", "opus_daily"] = "flac_archive"
 
 
 def _get_config(request: Request) -> DjutaConfig:
@@ -1170,3 +1222,215 @@ def api_delete_mix_transition(
     if not deleted:
         raise HTTPException(status_code=404, detail="Transición no encontrada.")
     return {"status": "deleted", "id": transition_id}
+
+
+def _resolve_mix_exports_dir(cfg: DjutaConfig) -> Path:
+    return (cfg.project_root / "exports" / "mixes").resolve()
+
+
+def _get_export_job_manager(request: Request) -> MixExportJobManager:
+    manager = getattr(request.app.state, "mix_export_jobs", None)
+    if manager is None:
+        manager = MixExportJobManager()
+        request.app.state.mix_export_jobs = manager
+    return manager
+
+
+@router.get("/mix/sets")
+def api_list_mix_sets(request: Request) -> dict[str, Any]:
+    """Lista los setlists guardados en Mix Studio."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        return repository.list_mix_sets(con)
+
+
+@router.post("/mix/sets")
+def api_create_mix_set(
+    body: MixSetCreateRequest,
+    request: Request,
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+) -> JSONResponse:
+    """Crea un setlist y devuelve el detalle hidratado con puntuaciones."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            active_eq = get_active_eq_profile(con)
+            created = repository.create_mix_set(
+                con,
+                body.model_dump(),
+                active_eq=active_eq,
+                prefer_tier=prefer_tier,
+            )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(content=created, status_code=201)
+
+
+@router.get("/mix/sets/{set_id}")
+def api_get_mix_set(
+    set_id: int,
+    request: Request,
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+) -> dict[str, Any]:
+    """Devuelve el detalle completo de un setlist con enlaces y curvas."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        active_eq = get_active_eq_profile(con)
+        detail = repository.get_mix_set(
+            con,
+            set_id,
+            active_eq=active_eq,
+            prefer_tier=prefer_tier,
+        )
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Setlist no encontrado.")
+    return detail
+
+
+@router.put("/mix/sets/{set_id}")
+def api_update_mix_set(
+    set_id: int,
+    body: MixSetUpdateRequest,
+    request: Request,
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+) -> dict[str, Any]:
+    """Actualiza un setlist existente y/o su secuencia de pistas."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            active_eq = get_active_eq_profile(con)
+            updated = repository.update_mix_set(
+                con,
+                set_id,
+                body.model_dump(exclude_unset=True),
+                active_eq=active_eq,
+                prefer_tier=prefer_tier,
+            )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Setlist no encontrado.")
+    return updated
+
+
+@router.delete("/mix/sets/{set_id}")
+def api_delete_mix_set(
+    set_id: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Elimina un setlist por ID."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        deleted = repository.delete_mix_set(con, set_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Setlist no encontrado.")
+    return {"status": "deleted", "set_id": set_id}
+
+
+@router.post("/mix/sets/{set_id}/optimize")
+def api_optimize_mix_set(
+    set_id: int,
+    request: Request,
+    body: MixSetOptimizeRequest | None = None,
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+) -> dict[str, Any]:
+    """Reordena armónicamente el setlist (Camelot + BPM + Idioma) y vincula transiciones guardadas."""
+    cfg = _get_config(request)
+    req = body or MixSetOptimizeRequest()
+    with open_db(cfg.db_path) as con:
+        active_eq = get_active_eq_profile(con)
+        optimized = repository.optimize_mix_set(
+            con,
+            set_id,
+            active_eq=active_eq,
+            prefer_tier=prefer_tier,
+            keep_first=bool(req.keep_first),
+        )
+    if optimized is None:
+        raise HTTPException(status_code=404, detail="Setlist no encontrado.")
+    return optimized
+
+
+@router.post("/mix/sets/{set_id}/export")
+def api_export_mix_set(
+    set_id: int,
+    request: Request,
+    body: MixSetExportRequest | None = None,
+) -> JSONResponse:
+    """Lanza la exportación DSP en segundo plano dentro de exports/mixes/."""
+    cfg = _get_config(request)
+    req = body or MixSetExportRequest()
+    manager = _get_export_job_manager(request)
+    exports_dir = _resolve_mix_exports_dir(cfg)
+    try:
+        job = manager.start_job(
+            cfg,
+            set_id=set_id,
+            fmt=req.format,
+            exports_dir=exports_dir,
+            prefer_tier=req.prefer_tier,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return JSONResponse(content=job, status_code=202)
+
+
+@router.get("/mix/export-jobs/{job_id}")
+def api_get_mix_export_job(
+    job_id: str,
+    request: Request,
+) -> dict[str, Any]:
+    """Consulta el estado y progreso en memoria de una exportación de setlist."""
+    manager = _get_export_job_manager(request)
+    job = manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Trabajo de exportación no encontrado.")
+    return job
+
+
+@router.get("/mix/export-jobs/{job_id}/download")
+def api_download_mix_export_job(
+    job_id: str,
+    request: Request,
+) -> FileResponse:
+    """Descarga el archivo exportado validando estrictamente contención dentro de exports/mixes/."""
+    cfg = _get_config(request)
+    manager = _get_export_job_manager(request)
+    job = manager.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Trabajo de exportación no encontrado.")
+    if job.get("status") != "done" or not job.get("filename"):
+        raise HTTPException(status_code=409, detail="La exportación aún no está lista.")
+
+    exports_dir = _resolve_mix_exports_dir(cfg)
+    try:
+        safe_path = resolve_safe_subpath(
+            exports_dir,
+            str(job["filename"]),
+            allow_nested=False,
+            allowed_extensions=frozenset({".wav", ".flac", ".mp3"}),
+        )
+    except PathTraversalError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    if not safe_path.is_file():
+        raise HTTPException(status_code=404, detail="Archivo exportado no encontrado.")
+
+    media_type = AUDIO_MIME_TYPES.get(safe_path.suffix.lower(), "application/octet-stream")
+    return FileResponse(
+        safe_path,
+        media_type=media_type,
+        filename=safe_path.name,
+    )

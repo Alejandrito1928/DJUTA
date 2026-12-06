@@ -537,6 +537,36 @@ CREATE TABLE IF NOT EXISTS track_waveforms (
     updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 ) STRICT;
 
+CREATE TABLE IF NOT EXISTS mix_sets (
+    set_id                  INTEGER PRIMARY KEY,
+    name                    TEXT NOT NULL,
+    notes                   TEXT,
+    default_overlap_bars    INTEGER NOT NULL DEFAULT 4 CHECK (default_overlap_bars IN (0, 2, 4, 8)),
+    default_preset          TEXT NOT NULL DEFAULT 'equal_power'
+                            CHECK (default_preset IN ('late_vocal_cut', 'equal_power', 'drop_swap', 'smooth_in', 'custom')),
+    default_bass_swap       INTEGER NOT NULL DEFAULT 0 CHECK (default_bass_swap IN (0, 1)),
+    created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS mix_set_items (
+    item_id                 INTEGER PRIMARY KEY,
+    set_id                  INTEGER NOT NULL REFERENCES mix_sets(set_id) ON DELETE CASCADE,
+    position                INTEGER NOT NULL CHECK (position >= 1),
+    track_id                INTEGER NOT NULL REFERENCES tracks(track_id) ON DELETE CASCADE,
+    transition_id           INTEGER REFERENCES mix_transitions(id) ON DELETE SET NULL,
+    out_point_sec           REAL CHECK (out_point_sec IS NULL OR out_point_sec >= 0.0),
+    in_point_sec            REAL CHECK (in_point_sec IS NULL OR in_point_sec >= 0.0),
+    crossfade_sec           REAL CHECK (crossfade_sec IS NULL OR (crossfade_sec >= 0.0 AND crossfade_sec <= 60.0)),
+    overlap_bars            INTEGER CHECK (overlap_bars IS NULL OR overlap_bars IN (0, 2, 4, 8)),
+    transition_preset       TEXT CHECK (transition_preset IS NULL OR transition_preset IN ('late_vocal_cut', 'equal_power', 'drop_swap', 'smooth_in', 'custom')),
+    deck_a_curve_json       TEXT,
+    deck_b_curve_json       TEXT,
+    bass_swap               INTEGER CHECK (bass_swap IS NULL OR bass_swap IN (0, 1)),
+    bpm_sync                INTEGER CHECK (bpm_sync IS NULL OR bpm_sync IN (0, 1)),
+    UNIQUE (set_id, position)
+) STRICT;
+
 -- ============================================================================
 -- 10. ÍNDICES ESTRATÉGICOS PARA CONSULTAS ANALÍTICAS INSTANTÁNEAS (<50 ms)
 -- ============================================================================
@@ -599,6 +629,12 @@ CREATE INDEX IF NOT EXISTS idx_mix_transitions_from_to
 
 CREATE INDEX IF NOT EXISTS idx_mix_transitions_updated
     ON mix_transitions (updated_at DESC, id DESC);
+
+CREATE INDEX IF NOT EXISTS idx_mix_set_items_set_pos
+    ON mix_set_items (set_id, position);
+
+CREATE INDEX IF NOT EXISTS idx_mix_sets_updated
+    ON mix_sets (updated_at DESC, set_id DESC);
 
 -- ============================================================================
 -- 11. VISTAS SQL DETERMINISTAS (WRAPPED + MÉTRICAS ESTILO MATCHY + VOCAL)

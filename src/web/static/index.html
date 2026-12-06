@@ -516,11 +516,12 @@
       </div>
     </section>
 
-    <!-- Zona inferior amplia: Catálogo & Compatibilidad + Transiciones guardadas -->
-    <section class="mix-bottom-panel" aria-label="Catálogo y transiciones guardadas">
+    <!-- Zona inferior amplia: Catálogo & Compatibilidad + Transiciones guardadas + Setlist & Auto-Mix -->
+    <section class="mix-bottom-panel" aria-label="Catálogo, transiciones y setlists">
       <div class="mix-bottom-tabs">
         <button type="button" class="tab-btn active" id="mix-tab-catalog">Catálogo &amp; Compatibilidad</button>
         <button type="button" class="tab-btn" id="mix-tab-transitions">Transiciones guardadas (0)</button>
+        <button type="button" class="tab-btn" id="mix-tab-setlist">Setlist &amp; Auto-Mix (0)</button>
       </div>
 
       <div class="mix-panel-body" id="mix-panel-catalog">
@@ -552,6 +553,53 @@
 
       <div class="mix-panel-body hidden" id="mix-panel-transitions">
         <div class="mix-transitions-list" id="mix-transitions-list"></div>
+      </div>
+
+      <div class="mix-panel-body hidden" id="mix-panel-setlist">
+        <div class="mix-setlist-toolbar">
+          <div class="mix-setlist-manage">
+            <select id="mix-setlist-select" class="facet-select mix-toolbar-select" aria-label="Seleccionar setlist">
+              <option value="">Sin setlists</option>
+            </select>
+            <input type="text" id="mix-setlist-name" class="search-input mix-setlist-name-input" placeholder="Nombre del setlist…" maxlength="140" />
+            <button type="button" class="mix-row-btn" id="mix-setlist-new">+ Nuevo Set</button>
+            <button type="button" class="mix-row-btn" id="mix-setlist-save-name">Guardar nombre</button>
+            <button type="button" class="mix-row-btn mix-row-btn-danger" id="mix-setlist-delete">Eliminar Set</button>
+          </div>
+          <div class="mix-setlist-actions">
+            <button type="button" class="mix-row-btn mix-row-btn-b" id="mix-setlist-optimize">
+              Ordenar armónicamente (Camelot + BPM + Idioma)
+            </button>
+            <span class="drawer-counter" id="mix-setlist-summary">0 pistas · Media --/100</span>
+          </div>
+        </div>
+
+        <div class="mix-automix-bar">
+          <div class="mix-automix-controls">
+            <button type="button" class="mix-preview-btn mix-automix-btn" id="mix-automix-play">▶ Reproducir Setlist (Auto-Mix)</button>
+            <button type="button" class="mix-row-btn mix-row-btn-danger" id="mix-automix-stop" disabled>■ Detener Auto-Mix</button>
+            <span class="mix-automix-status" id="mix-automix-status">Auto-Mix en espera. Añade pistas para iniciar la sesión continua.</span>
+          </div>
+
+          <div class="mix-export-controls">
+            <select id="mix-export-format" class="facet-select mix-export-select" aria-label="Formato de exportación">
+              <option value="wav" selected>WAV (Lossless)</option>
+              <option value="flac">FLAC (Lossless)</option>
+              <option value="mp3">MP3 (320 kbps)</option>
+            </select>
+            <button type="button" class="batch-action-btn batch-action-primary" id="mix-export-btn">Exportar Mix local</button>
+            <a id="mix-export-download" class="mix-row-btn mix-row-btn-b hidden" href="#" download>Descargar audio</a>
+          </div>
+        </div>
+
+        <div class="mix-export-progress-wrap hidden" id="mix-export-progress-wrap">
+          <div class="mix-export-progress-track">
+            <div class="mix-export-progress-fill" id="mix-export-progress-fill"></div>
+          </div>
+          <span class="mix-export-progress-text" id="mix-export-progress-text">0% · En cola…</span>
+        </div>
+
+        <div class="mix-setlist-list" id="mix-setlist-list"></div>
       </div>
     </section>
   </section>
@@ -672,5 +720,6 @@
   <script src="/static/app.js" defer></script>
   <script src="/static/mix_visual_editor.js" defer></script>
   <script src="/static/mix_studio.js" defer></script>
+  <script src="/static/mix_setlist.js" defer></script>
 </body>
 </html>

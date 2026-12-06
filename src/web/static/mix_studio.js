@@ -128,8 +128,10 @@
     // Bottom panel
     tabCatalog: document.getElementById("mix-tab-catalog"),
     tabTransitions: document.getElementById("mix-tab-transitions"),
+    tabSetlist: document.getElementById("mix-tab-setlist"),
     panelCatalog: document.getElementById("mix-panel-catalog"),
     panelTransitions: document.getElementById("mix-panel-transitions"),
+    panelSetlist: document.getElementById("mix-panel-setlist"),
     catalogSearch: document.getElementById("mix-catalog-search"),
     catalogGenre: document.getElementById("mix-catalog-genre"),
     catalogCamelot: document.getElementById("mix-catalog-camelot"),
@@ -481,6 +483,51 @@
     applyAudioGraphGains(gainA, gainB, bassOffsetA, bassOffsetB, immediate);
   }
 
+  function applyDirectedCurveGains(
+    fromDeckId,
+    toDeckId,
+    outGain,
+    inGain,
+    progressT,
+    bassSwapEnabled = mixState.bassSwap,
+    immediate = false
+  ) {
+    const safeOut = clamp(Number(outGain) || 0, 0, 1);
+    const safeIn = clamp(Number(inGain) || 0, 0, 1);
+    const t = clamp(Number(progressT) || 0, 0, 1);
+
+    let bassOut = 0;
+    let bassIn = 0;
+    if (bassSwapEnabled) {
+      const cutOut = clamp((t - 0.15) / 0.55, 0, 1);
+      const liftIn = clamp((t - 0.30) / 0.55, 0, 1);
+      bassOut = -18.0 * cutOut;
+      bassIn = -18.0 * (1.0 - liftIn);
+    }
+
+    const gainA = fromDeckId === "A" ? safeOut : safeIn;
+    const gainB = fromDeckId === "A" ? safeIn : safeOut;
+    const bassA = fromDeckId === "A" ? bassOut : bassIn;
+    const bassB = fromDeckId === "A" ? bassIn : bassOut;
+
+    if (el.crossfaderVal) {
+      el.crossfaderVal.textContent = `A ${Math.round(gainA * 100)}% · B ${Math.round(gainB * 100)}%`;
+    }
+    if (el.crossfader) {
+      const cfVal = fromDeckId === "A" ? t : (1.0 - t);
+      el.crossfader.value = String(Math.round(clamp(cfVal, 0, 1) * 100));
+    }
+    mixState.monitorMode = "curves";
+    updateMonitorIndicator(`Auto-Mix (${fromDeckId} → ${toDeckId})`);
+    applyAudioGraphGains(gainA, gainB, bassA, bassB, immediate);
+  }
+
+  function setSingleDeckSolo(deckId) {
+    const isA = deckId === "A";
+    mixState.monitorMode = isA ? "solo_A" : "solo_B";
+    setCrossfader(isA ? 0.0 : 1.0, { keepMonitorMode: true });
+  }
+
   function applyCurveMixerGains(gainA, gainB, progressT, immediate = false) {
     const safeA = clamp(Number(gainA) || 0, 0, 1);
     const safeB = clamp(Number(gainB) || 0, 0, 1);
@@ -514,11 +561,9 @@
     return safeRate;
   }
 
-  function computeSyncRateForDecks() {
-    const trackA = mixState.decks.A.track;
-    const trackB = mixState.decks.B.track;
-    const bpmA = trackA && trackA.audio_features ? Number(trackA.audio_features.bpm) : 0;
-    const bpmB = trackB && trackB.audio_features ? Number(trackB.audio_features.bpm) : 0;
+  function computeSyncRateBetweenTracks(refTrack, targetTrack) {
+    const bpmA = refTrack && refTrack.audio_features ? Number(refTrack.audio_features.bpm) : 0;
+    const bpmB = targetTrack && targetTrack.audio_features ? Number(targetTrack.audio_features.bpm) : 0;
     if (!Number.isFinite(bpmA) || !Number.isFinite(bpmB) || bpmA <= 0 || bpmB <= 0) {
       return { rate: 1.0, effectiveBpmB: bpmB || null, relation: "unknown" };
     }
@@ -534,6 +579,30 @@
     const best = candidates[0];
     const rate = clamp(bpmA / best.eff, SYNC_RATE_MIN, SYNC_RATE_MAX);
     return { rate: Number(rate.toFixed(4)), effectiveBpmB: best.eff, relation: best.rel };
+  }
+
+  function computeSyncRateForDecks() {
+    return computeSyncRateBetweenTracks(mixState.decks.A.track, mixState.decks.B.track);
+  }
+
+  function applySyncRateToDeck(targetDeckId, referenceTrack, targetTrack, enabled) {
+    const deck = mixState.decks[targetDeckId];
+    if (!deck) return 1.0;
+    if (!enabled || !referenceTrack || !targetTrack) {
+      const rate = applyPlaybackRate(deck.audio, 1.0);
+      if (targetDeckId === "B") {
+        mixState.deckBRate = rate;
+        updateDeckBRateUI();
+      }
+      return rate;
+    }
+    const res = computeSyncRateBetweenTracks(referenceTrack, targetTrack);
+    const applied = applyPlaybackRate(deck.audio, res.rate);
+    if (targetDeckId === "B") {
+      mixState.deckBRate = applied;
+      updateDeckBRateUI();
+    }
+    return applied;
   }
 
   function updateDeckBRateUI() {
@@ -1059,6 +1128,9 @@
   async function loadTrackIntoDeck(deckId, track, options = {}) {
     if (!track || !track.audio || !track.audio.stream_url) return;
     stopPreviewTransition(false);
+    if (!options.keepAutoMix && window.DJUTA_MIX_SETLIST && typeof window.DJUTA_MIX_SETLIST.stopAutoMix === "function") {
+      window.DJUTA_MIX_SETLIST.stopAutoMix(false);
+    }
 
     const deck = mixState.decks[deckId];
     try {
@@ -1088,18 +1160,26 @@
       } else {
         setInPointSec(0.0);
       }
-      refreshDeckBSyncRate();
+      if (!options.skipSyncRefresh) {
+        refreshDeckBSyncRate();
+      }
     }
 
     renderDeckMetadata(deckId);
-    applyMixerParams(true);
-    syncVisualEditor();
+    if (!options.skipMixerReset) {
+      applyMixerParams(true);
+    }
+    if (!options.skipVisualSync) {
+      syncVisualEditor();
+    }
     fetchWaveformForDeck(deckId, track.track_id);
 
-    if (deckId === "A") {
-      await refreshCompatibilityForDeckA();
-    } else {
-      updateLiveCompatibilityUI();
+    if (!options.skipCompatRefresh) {
+      if (deckId === "A") {
+        await refreshCompatibilityForDeckA();
+      } else {
+        updateLiveCompatibilityUI();
+      }
     }
   }
 
@@ -1463,6 +1543,7 @@
           ${compatHtml}
           <button type="button" class="mix-row-btn" data-deck="A">→ Deck A</button>
           <button type="button" class="mix-row-btn mix-row-btn-b" data-deck="B">→ Deck B</button>
+          <button type="button" class="mix-row-btn mix-row-btn-set" data-action="add-set">+ Al Set</button>
         </div>
       `;
 
@@ -1473,6 +1554,11 @@
       row.querySelector('[data-deck="B"]').addEventListener("click", () => {
         loadTrackIntoDeck("B", track);
         setStatus(`Deck B cargado: ${track.title}`);
+      });
+      row.querySelector('[data-action="add-set"]').addEventListener("click", () => {
+        if (window.DJUTA_MIX_SETLIST && typeof window.DJUTA_MIX_SETLIST.addTrack === "function") {
+          window.DJUTA_MIX_SETLIST.addTrack(track);
+        }
       });
 
       el.catalogList.appendChild(row);
@@ -1529,12 +1615,18 @@
         <div class="mix-row-right">
           ${scoreBadge}
           <button type="button" class="mix-row-btn" data-action="load">Cargar en Decks</button>
+          <button type="button" class="mix-row-btn mix-row-btn-set" data-action="add-pair">+ Par al Set</button>
           <button type="button" class="mix-row-btn mix-row-btn-danger" data-action="delete">Eliminar</button>
         </div>
       `;
 
       row.querySelector('[data-action="load"]').addEventListener("click", async () => {
         await loadSavedTransitionIntoDecks(tr);
+      });
+      row.querySelector('[data-action="add-pair"]').addEventListener("click", async () => {
+        if (window.DJUTA_MIX_SETLIST && typeof window.DJUTA_MIX_SETLIST.addTransitionPair === "function") {
+          await window.DJUTA_MIX_SETLIST.addTransitionPair(tr);
+        }
       });
       row.querySelector('[data-action="delete"]').addEventListener("click", async () => {
         await deleteSavedTransition(tr.id);
@@ -1640,8 +1732,13 @@
         setStatus("Error al guardar la transición en SQLite.");
         return;
       }
+      const created = await res.json();
       await loadTransitions();
-      setBottomTab("transitions");
+      if (window.DJUTA_MIX_SETLIST && typeof window.DJUTA_MIX_SETLIST.onTransitionSaved === "function") {
+        await window.DJUTA_MIX_SETLIST.onTransitionSaved(created);
+      } else {
+        setBottomTab("transitions");
+      }
       setStatus(`Transición guardada: ${deckA.track.title} → ${deckB.track.title}`);
     } catch (_) {
       setStatus("Error de red al guardar la transición.");
@@ -1722,12 +1819,22 @@
   }
 
   function setBottomTab(tabName) {
-    mixState.bottomTab = tabName === "transitions" ? "transitions" : "catalog";
-    const isCat = mixState.bottomTab === "catalog";
+    let target = "catalog";
+    if (tabName === "transitions") target = "transitions";
+    else if (tabName === "setlist") target = "setlist";
+    mixState.bottomTab = target;
+
+    const isCat = target === "catalog";
+    const isTrans = target === "transitions";
+    const isSet = target === "setlist";
+
     if (el.tabCatalog) el.tabCatalog.classList.toggle("active", isCat);
-    if (el.tabTransitions) el.tabTransitions.classList.toggle("active", !isCat);
+    if (el.tabTransitions) el.tabTransitions.classList.toggle("active", isTrans);
+    if (el.tabSetlist) el.tabSetlist.classList.toggle("active", isSet);
+
     if (el.panelCatalog) el.panelCatalog.classList.toggle("hidden", !isCat);
-    if (el.panelTransitions) el.panelTransitions.classList.toggle("hidden", isCat);
+    if (el.panelTransitions) el.panelTransitions.classList.toggle("hidden", !isTrans);
+    if (el.panelSetlist) el.panelSetlist.classList.toggle("hidden", !isSet);
   }
 
   async function loadMixPresets() {
@@ -1747,6 +1854,9 @@
   }
 
   function pauseAll() {
+    if (window.DJUTA_MIX_SETLIST && typeof window.DJUTA_MIX_SETLIST.stopAutoMix === "function") {
+      window.DJUTA_MIX_SETLIST.stopAutoMix(false);
+    }
     stopPreviewTransition(false);
     for (const id of ["A", "B"]) {
       const deck = mixState.decks[id];
@@ -1782,6 +1892,9 @@
     loadMixPresets();
     loadStudioCatalogData();
     loadTransitions();
+    if (window.DJUTA_MIX_SETLIST && typeof window.DJUTA_MIX_SETLIST.onStudioOpen === "function") {
+      window.DJUTA_MIX_SETLIST.onStudioOpen();
+    }
     startWaveformLoopIfNeeded();
   }
 
@@ -1987,6 +2100,7 @@
 
   if (el.tabCatalog) el.tabCatalog.addEventListener("click", () => setBottomTab("catalog"));
   if (el.tabTransitions) el.tabTransitions.addEventListener("click", () => setBottomTab("transitions"));
+  if (el.tabSetlist) el.tabSetlist.addEventListener("click", () => setBottomTab("setlist"));
 
   if (el.catalogSearch) el.catalogSearch.addEventListener("input", renderCatalogList);
   if (el.catalogGenre) el.catalogGenre.addEventListener("change", renderCatalogList);
@@ -2006,7 +2120,34 @@
     close: closeMixStudio,
     pauseAll,
     loadTrackIntoDeck,
+    loadSavedTransitionIntoDecks,
     isOpen: () => Boolean(mixState.open),
     refreshCatalog: loadStudioCatalogData,
+    getTracks: () => mixState.tracks,
+    getDecks: () => mixState.decks,
+    getPresets: () => mixState.presets,
+    ensureAudioGraph: () => {
+      ensureMixAudioGraph();
+      resumeMixAudioCtx();
+    },
+    pauseMainPlayer: () => {
+      if (window.DJUTA_PLAYER && typeof window.DJUTA_PLAYER.pauseMainPlayer === "function") {
+        window.DJUTA_PLAYER.pauseMainPlayer();
+      }
+    },
+    setStatus,
+    setBottomTab,
+    stopPreview: () => stopPreviewTransition(false),
+    applyDirectedCurveGains,
+    applySyncRateToDeck,
+    setSingleDeckSolo,
+    evaluateCurveGain,
+    computeBarsDurationSec,
+    startWaveformLoop: startWaveformLoopIfNeeded,
+    updateDeckUI: (deckId) => {
+      updateDeckTimeReadout(deckId);
+      drawDeckWaveform(deckId);
+    },
+    syncVisualEditor,
   };
 })();

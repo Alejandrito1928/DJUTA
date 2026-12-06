@@ -24,7 +24,9 @@ from src.analytics.mix_engine import (
     DEFAULT_WAVEFORM_BINS,
     VALID_OVERLAP_BARS,
     VALID_TRANSITION_PRESETS,
+    evaluate_setlist_link,
     evaluate_track_compatibility,
+    optimize_setlist_order,
     parse_transition_curve,
     serialize_transition_curve,
 )
@@ -2358,3 +2360,520 @@ def batch_update_track_language(
         "updated_count": int(cur.rowcount),
         "track_ids": clean_ids,
     }
+
+
+def _find_latest_transition_for_pair(
+    con: sqlite3.Connection,
+    from_track_id: int,
+    to_track_id: int,
+) -> sqlite3.Row | None:
+    return con.execute(
+        """
+        SELECT
+            id, from_track_id, to_track_id, out_point_sec, in_point_sec,
+            crossfade_sec, overlap_bars, transition_preset,
+            deck_a_curve_json, deck_b_curve_json, bass_swap, bpm_sync
+        FROM mix_transitions
+        WHERE from_track_id = ? AND to_track_id = ?
+        ORDER BY updated_at DESC, id DESC
+        LIMIT 1;
+        """,
+        (int(from_track_id), int(to_track_id)),
+    ).fetchone()
+
+
+def _validate_set_defaults(payload: dict[str, Any]) -> tuple[int, str, int]:
+    raw_bars = payload.get("default_overlap_bars", 4)
+    if isinstance(raw_bars, bool):
+        raise ValueError("default_overlap_bars inválido.")
+    overlap_bars = 4 if raw_bars is None else int(raw_bars)
+    if overlap_bars not in VALID_OVERLAP_BARS:
+        raise ValueError(f"default_overlap_bars inválido: {raw_bars}.")
+
+    raw_preset = payload.get("default_preset", "equal_power")
+    preset = "equal_power" if raw_preset is None else str(raw_preset).strip()
+    if preset not in VALID_TRANSITION_PRESETS:
+        raise ValueError(f"default_preset inválido: {preset}.")
+
+    bass_swap = 1 if payload.get("default_bass_swap") else 0
+    return overlap_bars, preset, bass_swap
+
+
+def _validate_set_item_payload(item: dict[str, Any]) -> dict[str, Any]:
+    track_id = int(item["track_id"])
+    if track_id <= 0:
+        raise ValueError("track_id inválido en mix_set_items.")
+
+    transition_id = item.get("transition_id")
+    clean_transition_id = int(transition_id) if transition_id is not None else None
+    if clean_transition_id is not None and clean_transition_id <= 0:
+        clean_transition_id = None
+
+    def _opt_nonneg_float(key: str, *, max_val: float | None = None) -> float | None:
+        raw = item.get(key)
+        if raw is None:
+            return None
+        if isinstance(raw, bool):
+            raise ValueError(f"{key} inválido.")
+        val = max(0.0, float(raw))
+        if max_val is not None:
+            val = min(max_val, val)
+        return val
+
+    out_point_sec = _opt_nonneg_float("out_point_sec")
+    in_point_sec = _opt_nonneg_float("in_point_sec")
+    crossfade_sec = _opt_nonneg_float("crossfade_sec", max_val=60.0)
+
+    raw_bars = item.get("overlap_bars")
+    if raw_bars is None:
+        overlap_bars = None
+    elif isinstance(raw_bars, bool) or int(raw_bars) not in VALID_OVERLAP_BARS:
+        raise ValueError(f"overlap_bars inválido: {raw_bars}.")
+    else:
+        overlap_bars = int(raw_bars)
+
+    raw_preset = item.get("transition_preset")
+    if raw_preset is None or str(raw_preset).strip() == "":
+        transition_preset = None
+    else:
+        transition_preset = str(raw_preset).strip()
+        if transition_preset not in VALID_TRANSITION_PRESETS:
+            raise ValueError(f"transition_preset inválido: {transition_preset}.")
+
+    deck_a_curve_json = serialize_transition_curve(
+        item.get("deck_a_curve_json") if item.get("deck_a_curve_json") is not None else item.get("deck_a_curve")
+    )
+    deck_b_curve_json = serialize_transition_curve(
+        item.get("deck_b_curve_json") if item.get("deck_b_curve_json") is not None else item.get("deck_b_curve")
+    )
+
+    raw_bass = item.get("bass_swap")
+    bass_swap = None if raw_bass is None else (1 if raw_bass else 0)
+
+    raw_sync = item.get("bpm_sync")
+    bpm_sync = None if raw_sync is None else (1 if raw_sync else 0)
+
+    return {
+        "track_id": track_id,
+        "transition_id": clean_transition_id,
+        "out_point_sec": out_point_sec,
+        "in_point_sec": in_point_sec,
+        "crossfade_sec": crossfade_sec,
+        "overlap_bars": overlap_bars,
+        "transition_preset": transition_preset,
+        "deck_a_curve_json": deck_a_curve_json,
+        "deck_b_curve_json": deck_b_curve_json,
+        "bass_swap": bass_swap,
+        "bpm_sync": bpm_sync,
+    }
+
+
+def _replace_set_items(
+    con: sqlite3.Connection,
+    set_id: int,
+    raw_items: list[dict[str, Any]],
+) -> None:
+    cleaned = [_validate_set_item_payload(it) for it in raw_items]
+    needed_track_ids = sorted({it["track_id"] for it in cleaned})
+    if needed_track_ids:
+        placeholders = ",".join("?" for _ in needed_track_ids)
+        found_rows = con.execute(
+            f"SELECT track_id FROM tracks WHERE track_id IN ({placeholders});",
+            needed_track_ids,
+        ).fetchall()
+        found_ids = {int(r["track_id"]) for r in found_rows}
+        missing = [tid for tid in needed_track_ids if tid not in found_ids]
+        if missing:
+            raise LookupError(f"Pistas no encontradas para el setlist: {missing}")
+
+    needed_tr_ids = sorted({it["transition_id"] for it in cleaned if it["transition_id"] is not None})
+    valid_tr_ids: set[int] = set()
+    if needed_tr_ids:
+        placeholders = ",".join("?" for _ in needed_tr_ids)
+        tr_rows = con.execute(
+            f"SELECT id FROM mix_transitions WHERE id IN ({placeholders});",
+            needed_tr_ids,
+        ).fetchall()
+        valid_tr_ids = {int(r["id"]) for r in tr_rows}
+
+    con.execute("DELETE FROM mix_set_items WHERE set_id = ?;", (int(set_id),))
+    rows_to_insert: list[tuple[Any, ...]] = []
+    for pos, it in enumerate(cleaned, start=1):
+        tr_id = it["transition_id"] if it["transition_id"] in valid_tr_ids else None
+        rows_to_insert.append(
+            (
+                int(set_id),
+                pos,
+                it["track_id"],
+                tr_id,
+                it["out_point_sec"],
+                it["in_point_sec"],
+                it["crossfade_sec"],
+                it["overlap_bars"],
+                it["transition_preset"],
+                it["deck_a_curve_json"],
+                it["deck_b_curve_json"],
+                it["bass_swap"],
+                it["bpm_sync"],
+            )
+        )
+    if rows_to_insert:
+        con.executemany(
+            """
+            INSERT INTO mix_set_items (
+                set_id, position, track_id, transition_id,
+                out_point_sec, in_point_sec, crossfade_sec,
+                overlap_bars, transition_preset,
+                deck_a_curve_json, deck_b_curve_json,
+                bass_swap, bpm_sync
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            rows_to_insert,
+        )
+
+
+def _format_mix_set_detail(
+    con: sqlite3.Connection,
+    set_row: sqlite3.Row,
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+) -> dict[str, Any]:
+    set_id = int(set_row["set_id"])
+    item_rows = con.execute(
+        """
+        SELECT
+            item_id, set_id, position, track_id, transition_id,
+            out_point_sec, in_point_sec, crossfade_sec,
+            overlap_bars, transition_preset,
+            deck_a_curve_json, deck_b_curve_json,
+            bass_swap, bpm_sync
+        FROM mix_set_items
+        WHERE set_id = ?
+        ORDER BY position ASC, item_id ASC;
+        """,
+        (set_id,),
+    ).fetchall()
+
+    track_ids = [int(r["track_id"]) for r in item_rows]
+    tracks_by_id = _hydrate_tracks_by_ids(
+        con,
+        track_ids,
+        active_eq=active_eq,
+        prefer_tier=prefer_tier,
+    )
+
+    items: list[dict[str, Any]] = []
+    for r in item_rows:
+        tid = int(r["track_id"])
+        deck_a_json = r["deck_a_curve_json"]
+        deck_b_json = r["deck_b_curve_json"]
+        items.append(
+            {
+                "item_id": int(r["item_id"]),
+                "set_id": set_id,
+                "position": int(r["position"]),
+                "track_id": tid,
+                "transition_id": int(r["transition_id"]) if r["transition_id"] is not None else None,
+                "out_point_sec": float(r["out_point_sec"]) if r["out_point_sec"] is not None else None,
+                "in_point_sec": float(r["in_point_sec"]) if r["in_point_sec"] is not None else None,
+                "crossfade_sec": float(r["crossfade_sec"]) if r["crossfade_sec"] is not None else None,
+                "overlap_bars": int(r["overlap_bars"]) if r["overlap_bars"] is not None else None,
+                "transition_preset": str(r["transition_preset"]) if r["transition_preset"] else None,
+                "deck_a_curve_json": deck_a_json,
+                "deck_b_curve_json": deck_b_json,
+                "deck_a_curve": parse_transition_curve(deck_a_json),
+                "deck_b_curve": parse_transition_curve(deck_b_json),
+                "bass_swap": bool(int(r["bass_swap"])) if r["bass_swap"] is not None else None,
+                "bpm_sync": bool(int(r["bpm_sync"])) if r["bpm_sync"] is not None else None,
+                "track": tracks_by_id.get(tid),
+            }
+        )
+
+    links: list[dict[str, Any]] = []
+    for idx in range(len(items) - 1):
+        it_a = items[idx]
+        it_b = items[idx + 1]
+        tr_a = it_a.get("track") or {"track_id": it_a["track_id"], "audio_features": {}}
+        tr_b = it_b.get("track") or {"track_id": it_b["track_id"], "audio_features": {}}
+        ev = evaluate_setlist_link(tr_a, tr_b)
+        ev["from_position"] = it_a["position"]
+        ev["to_position"] = it_b["position"]
+        ev["transition_id"] = it_a["transition_id"]
+        ev["out_point_sec"] = it_a["out_point_sec"]
+        ev["in_point_sec"] = it_a["in_point_sec"]
+        ev["crossfade_sec"] = it_a["crossfade_sec"]
+        ev["overlap_bars"] = it_a["overlap_bars"]
+        ev["transition_preset"] = it_a["transition_preset"]
+        ev["bass_swap"] = it_a["bass_swap"]
+        ev["bpm_sync"] = it_a["bpm_sync"]
+        links.append(ev)
+
+    total_score = round(sum(float(lnk["score"]) for lnk in links), 1)
+    average_score = round(total_score / len(links), 1) if links else 0.0
+
+    return {
+        "set_id": set_id,
+        "name": str(set_row["name"]),
+        "notes": set_row["notes"],
+        "default_overlap_bars": int(set_row["default_overlap_bars"]),
+        "default_preset": str(set_row["default_preset"]),
+        "default_bass_swap": bool(int(set_row["default_bass_swap"])),
+        "created_at": str(set_row["created_at"]),
+        "updated_at": str(set_row["updated_at"]),
+        "item_count": len(items),
+        "items": items,
+        "links": links,
+        "total_score": total_score,
+        "average_score": average_score,
+    }
+
+
+def list_mix_sets(con: sqlite3.Connection) -> dict[str, Any]:
+    """Lista los setlists guardados en mix_sets con conteo de pistas."""
+    rows = con.execute(
+        """
+        SELECT
+            ms.set_id, ms.name, ms.notes,
+            ms.default_overlap_bars, ms.default_preset, ms.default_bass_swap,
+            ms.created_at, ms.updated_at,
+            COUNT(msi.item_id) AS item_count
+        FROM mix_sets ms
+        LEFT JOIN mix_set_items msi ON msi.set_id = ms.set_id
+        GROUP BY ms.set_id
+        ORDER BY ms.updated_at DESC, ms.set_id DESC;
+        """
+    ).fetchall()
+    items = [
+        {
+            "set_id": int(r["set_id"]),
+            "name": str(r["name"]),
+            "notes": r["notes"],
+            "default_overlap_bars": int(r["default_overlap_bars"]),
+            "default_preset": str(r["default_preset"]),
+            "default_bass_swap": bool(int(r["default_bass_swap"])),
+            "created_at": str(r["created_at"]),
+            "updated_at": str(r["updated_at"]),
+            "item_count": int(r["item_count"]),
+        }
+        for r in rows
+    ]
+    return {"total": len(items), "items": items}
+
+
+def get_mix_set(
+    con: sqlite3.Connection,
+    set_id: int,
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+) -> dict[str, Any] | None:
+    """Obtiene el detalle completo de un setlist con pistas hidratadas y enlaces calculados."""
+    set_row = con.execute(
+        """
+        SELECT
+            set_id, name, notes, default_overlap_bars, default_preset,
+            default_bass_swap, created_at, updated_at
+        FROM mix_sets
+        WHERE set_id = ?
+        LIMIT 1;
+        """,
+        (int(set_id),),
+    ).fetchone()
+    if set_row is None:
+        return None
+    return _format_mix_set_detail(con, set_row, active_eq=active_eq, prefer_tier=prefer_tier)
+
+
+def create_mix_set(
+    con: sqlite3.Connection,
+    payload: dict[str, Any],
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+) -> dict[str, Any]:
+    """Crea un setlist y sus ítems iniciales en SQLite 3FN."""
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise ValueError("El nombre del setlist no puede estar vacío.")
+
+    overlap_bars, preset, bass_swap = _validate_set_defaults(payload)
+    notes_raw = payload.get("notes")
+    notes = str(notes_raw).strip() if notes_raw is not None and str(notes_raw).strip() else None
+    raw_items = list(payload.get("items") or [])
+    now_iso = _utc_now_iso()
+
+    with con:
+        cur = con.execute(
+            """
+            INSERT INTO mix_sets (
+                name, notes, default_overlap_bars, default_preset,
+                default_bass_swap, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?);
+            """,
+            (name, notes, overlap_bars, preset, bass_swap, now_iso, now_iso),
+        )
+        new_set_id = int(cur.lastrowid)
+        if raw_items:
+            _replace_set_items(con, new_set_id, raw_items)
+
+    created = get_mix_set(con, new_set_id, active_eq=active_eq, prefer_tier=prefer_tier)
+    assert created is not None
+    return created
+
+
+def update_mix_set(
+    con: sqlite3.Connection,
+    set_id: int,
+    payload: dict[str, Any],
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+) -> dict[str, Any] | None:
+    """Actualiza metadatos y/o la secuencia completa de ítems de un setlist."""
+    existing = con.execute(
+        """
+        SELECT
+            set_id, name, notes, default_overlap_bars, default_preset,
+            default_bass_swap, created_at, updated_at
+        FROM mix_sets
+        WHERE set_id = ?
+        LIMIT 1;
+        """,
+        (int(set_id),),
+    ).fetchone()
+    if existing is None:
+        return None
+
+    name = str(payload.get("name") if payload.get("name") is not None else existing["name"]).strip()
+    if not name:
+        raise ValueError("El nombre del setlist no puede estar vacío.")
+
+    merged_defaults = {
+        "default_overlap_bars": (
+            payload.get("default_overlap_bars")
+            if payload.get("default_overlap_bars") is not None
+            else existing["default_overlap_bars"]
+        ),
+        "default_preset": (
+            payload.get("default_preset")
+            if payload.get("default_preset") is not None
+            else existing["default_preset"]
+        ),
+        "default_bass_swap": (
+            payload.get("default_bass_swap")
+            if payload.get("default_bass_swap") is not None
+            else bool(int(existing["default_bass_swap"]))
+        ),
+    }
+    overlap_bars, preset, bass_swap = _validate_set_defaults(merged_defaults)
+
+    if "notes" in payload:
+        notes_raw = payload.get("notes")
+        notes = str(notes_raw).strip() if notes_raw is not None and str(notes_raw).strip() else None
+    else:
+        notes = existing["notes"]
+
+    now_iso = _utc_now_iso()
+    with con:
+        con.execute(
+            """
+            UPDATE mix_sets
+            SET name = ?,
+                notes = ?,
+                default_overlap_bars = ?,
+                default_preset = ?,
+                default_bass_swap = ?,
+                updated_at = ?
+            WHERE set_id = ?;
+            """,
+            (name, notes, overlap_bars, preset, bass_swap, now_iso, int(set_id)),
+        )
+        if "items" in payload and payload.get("items") is not None:
+            _replace_set_items(con, int(set_id), list(payload["items"]))
+
+    return get_mix_set(con, int(set_id), active_eq=active_eq, prefer_tier=prefer_tier)
+
+
+def delete_mix_set(con: sqlite3.Connection, set_id: int) -> bool:
+    """Elimina un setlist por ID (mix_set_items cae por ON DELETE CASCADE)."""
+    with con:
+        cur = con.execute("DELETE FROM mix_sets WHERE set_id = ?;", (int(set_id),))
+    return cur.rowcount > 0
+
+
+def optimize_mix_set(
+    con: sqlite3.Connection,
+    set_id: int,
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+    keep_first: bool = True,
+) -> dict[str, Any] | None:
+    """Reordena armónicamente un setlist y enlaza automáticamente transiciones guardadas."""
+    current = get_mix_set(con, int(set_id), active_eq=active_eq, prefer_tier=prefer_tier)
+    if current is None:
+        return None
+
+    items = list(current["items"])
+    if not items:
+        return current
+
+    tracks_seq = [
+        it.get("track") or {"track_id": it["track_id"], "audio_features": {}, "language": "unknown"}
+        for it in items
+    ]
+    opt = optimize_setlist_order(tracks_seq, keep_first=keep_first)
+    ordered_indices: list[int] = opt["ordered_indices"]
+    reordered_items = [dict(items[idx]) for idx in ordered_indices]
+
+    updated_payload_items: list[dict[str, Any]] = []
+    for idx, item in enumerate(reordered_items):
+        entry = {
+            "track_id": item["track_id"],
+            "transition_id": None,
+            "out_point_sec": None,
+            "in_point_sec": None,
+            "crossfade_sec": None,
+            "overlap_bars": None,
+            "transition_preset": None,
+            "deck_a_curve_json": None,
+            "deck_b_curve_json": None,
+            "bass_swap": None,
+            "bpm_sync": None,
+        }
+        if idx < len(reordered_items) - 1:
+            next_item = reordered_items[idx + 1]
+            tr_row = _find_latest_transition_for_pair(
+                con,
+                int(item["track_id"]),
+                int(next_item["track_id"]),
+            )
+            if tr_row is not None:
+                entry.update(
+                    {
+                        "transition_id": int(tr_row["id"]),
+                        "out_point_sec": float(tr_row["out_point_sec"]),
+                        "in_point_sec": float(tr_row["in_point_sec"]),
+                        "crossfade_sec": float(tr_row["crossfade_sec"]),
+                        "overlap_bars": int(tr_row["overlap_bars"]),
+                        "transition_preset": str(tr_row["transition_preset"]),
+                        "deck_a_curve_json": tr_row["deck_a_curve_json"],
+                        "deck_b_curve_json": tr_row["deck_b_curve_json"],
+                        "bass_swap": bool(int(tr_row["bass_swap"])),
+                        "bpm_sync": bool(int(tr_row["bpm_sync"])),
+                    }
+                )
+        updated_payload_items.append(entry)
+
+    now_iso = _utc_now_iso()
+    with con:
+        _replace_set_items(con, int(set_id), updated_payload_items)
+        con.execute(
+            "UPDATE mix_sets SET updated_at = ? WHERE set_id = ?;",
+            (now_iso, int(set_id)),
+        )
+
+    return get_mix_set(con, int(set_id), active_eq=active_eq, prefer_tier=prefer_tier)

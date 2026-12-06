@@ -137,7 +137,7 @@
     function getMetrics() {
       const rect = canvas.getBoundingClientRect();
       const width = Math.max(320, Math.round(rect.width || canvas.clientWidth || 1120));
-      const height = Math.max(220, Math.round(rect.height || canvas.clientHeight || 260));
+      const height = Math.max(170, Math.round(rect.height || canvas.clientHeight || 185));
       const dpr = clamp(window.devicePixelRatio || 1, 1, 2);
       if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
         canvas.width = Math.round(width * dpr);
@@ -149,7 +149,7 @@
       const laneGap = 10;
       const bottomPad = 14;
       const usableW = Math.max(120, width - padX * 2);
-      const laneH = Math.max(70, Math.floor((height - topHeaderH - laneGap - bottomPad) / 2));
+      const laneH = Math.max(60, Math.floor((height - topHeaderH - laneGap - bottomPad) / 2));
 
       const boxSec = Math.max(0.5, Number(state.crossfadeSec) || 8.0);
       const totalWindowSec = CONTEXT_PRE_SEC + boxSec + CONTEXT_POST_SEC;
