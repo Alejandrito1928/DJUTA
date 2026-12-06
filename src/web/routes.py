@@ -143,6 +143,13 @@ class AutoTagGenresRequest(BaseModel):
     limit: int | None = Field(default=None, ge=1, le=500)
 
 
+class BatchTrackLanguageRequest(BaseModel):
+    """Asigna manualmente el idioma a un lote de pistas."""
+
+    track_ids: list[int] = Field(..., min_length=1, max_length=1000)
+    language: Literal["es", "en", "pt", "ja", "instrumental", "unknown"]
+
+
 class DjPlanRequest(BaseModel):
     """Parámetros para planificar una sesión Auto-DJ armónica."""
 
@@ -151,6 +158,7 @@ class DjPlanRequest(BaseModel):
     mode: Literal["normal", "autodj", "study_bg", "sleep"] = "autodj"
     crossfade_s: float = Field(default=10.0, ge=0.0, le=30.0)
     prefer_tier: Literal["flac_archive", "opus_daily"] = "flac_archive"
+    prefer_same_language: bool = True
 
 
 class DjExportMixRequest(BaseModel):
@@ -301,6 +309,7 @@ def api_health(request: Request) -> JSONResponse:
 
 
 @router.get("/tracks")
+@router.get("/library")
 def api_list_tracks(
     request: Request,
     q: str | None = Query(default=None, max_length=200),
@@ -313,6 +322,7 @@ def api_list_tracks(
     artist: str | None = Query(default=None, max_length=200),
     album: str | None = Query(default=None, max_length=200),
     camelot: str | None = Query(default=None, max_length=8),
+    language: str | None = Query(default=None, max_length=24),
     bpm_min: float | None = Query(default=None, ge=0.0, le=400.0),
     bpm_max: float | None = Query(default=None, ge=0.0, le=400.0),
     exclude_study: bool = Query(default=False),
@@ -339,6 +349,7 @@ def api_list_tracks(
             artist=artist,
             album=album,
             camelot=camelot,
+            language=language,
             bpm_min=bpm_min,
             bpm_max=bpm_max,
             exclude_study=exclude_study,
@@ -579,6 +590,33 @@ def api_auto_tag_genres(
             only_untagged=req.only_untagged,
             limit=req.limit,
         )
+
+
+@router.post("/library/detect-languages")
+def api_detect_library_languages(request: Request) -> dict[str, Any]:
+    """Detecta idiomas 100 % offline sobre pistas con language='unknown' sin pisar manuales."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        summary = repository.detect_library_languages(con, media_root=cfg.media_root)
+    return {"status": "ok", **summary}
+
+
+@router.post("/library/language")
+def api_batch_update_language(
+    body: BatchTrackLanguageRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Asigna manualmente un idioma a un lote de pistas."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            return repository.batch_update_track_language(
+                con,
+                track_ids=body.track_ids,
+                language=body.language,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/wrapped")
@@ -844,6 +882,7 @@ def api_dj_next(
     mode: Literal["normal", "autodj", "study_bg", "sleep"] = Query(default="autodj"),
     exclude_ids: str | None = Query(default=None, max_length=1000),
     prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+    prefer_same_language: bool = Query(default=True),
 ) -> dict[str, Any]:
     """Devuelve la siguiente pista recomendada por el motor Auto-DJ armónico."""
     cfg = _get_config(request)
@@ -856,6 +895,7 @@ def api_dj_next(
                 mode=mode,
                 exclude_ids=parsed_excludes,
                 prefer_tier=prefer_tier,
+                prefer_same_language=prefer_same_language,
             )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -889,6 +929,7 @@ def api_dj_plan(
                 mode=body.mode,
                 crossfade_s=body.crossfade_s,
                 prefer_tier=body.prefer_tier,
+                prefer_same_language=body.prefer_same_language,
             )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -976,6 +1017,7 @@ def api_mix_compatible_tracks(
     q: str | None = Query(default=None, max_length=200),
     genre: str | None = Query(default=None, max_length=80),
     camelot: str | None = Query(default=None, max_length=8),
+    language: str | None = Query(default=None, max_length=24),
     prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
     limit: int = Query(default=200, ge=1, le=500),
 ) -> dict[str, Any]:
@@ -991,6 +1033,7 @@ def api_mix_compatible_tracks(
             q=q,
             genre=genre,
             camelot=camelot,
+            language=language,
             limit=limit,
         )
     if result is None:

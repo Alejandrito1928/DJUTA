@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from src.analytics.genre_lookup import auto_tag_tracks_genres
+from src.analytics.language_detector import VALID_LANGUAGES_SET, detect_track_language
 from src.analytics.genre_normalizer import (
     BASE_GENRES,
     classify_macro_genre,
@@ -343,6 +344,7 @@ def _hydrate_tracks(
                 "release_year": int(release_year) if release_year is not None else None,
                 "duration_ms": duration_ms,
                 "language_code": row["language_code"],
+                "language": str(row["language"] or "unknown"),
                 "media_kind": str(row["media_kind"]),
                 "exclude_from_wrapped": bool(int(row["exclude_from_wrapped"])),
                 "exclude_from_stats": bool(int(row["exclude_from_wrapped"])),
@@ -388,7 +390,7 @@ def _hydrate_tracks(
 _TRACK_SELECT_PREFIX = """
         SELECT
             t.track_id, t.canonical_title, t.original_release_year, t.duration_ms_canonical,
-            t.language_code, t.cover_hash, t.macro_genre_slug, t.media_kind, t.exclude_from_wrapped,
+            t.language_code, t.language, t.cover_hash, t.macro_genre_slug, t.media_kind, t.exclude_from_wrapped,
             lt.liked_at_utc,
             mg.display_name AS macro_genre_name,
             mg.is_study_background AS is_study_background,
@@ -469,6 +471,7 @@ def list_tracks(
     artist: str | None = None,
     album: str | None = None,
     camelot: str | None = None,
+    language: str | None = None,
     bpm_min: float | None = None,
     bpm_max: float | None = None,
     exclude_study: bool = False,
@@ -551,6 +554,11 @@ def list_tracks(
     if camelot and camelot.strip():
         where_clauses.append("taf.camelot_code = ?")
         params.append(camelot.strip().upper())
+    if language and language.strip():
+        lang_norm = language.strip().lower()
+        if lang_norm in VALID_LANGUAGES_SET:
+            where_clauses.append("COALESCE(t.language, 'unknown') = ?")
+            params.append(lang_norm)
     if bpm_min is not None:
         where_clauses.append("taf.bpm IS NOT NULL AND taf.bpm >= ?")
         params.append(float(bpm_min))
@@ -1866,6 +1874,7 @@ def list_compatible_tracks(
     q: str | None = None,
     genre: str | None = None,
     camelot: str | None = None,
+    language: str | None = None,
     limit: int = 200,
 ) -> dict[str, Any] | None:
     """Lista pistas reproducibles ordenadas por compatibilidad Camelot/BPM/género con source_track_id."""
@@ -1887,6 +1896,9 @@ def list_compatible_tracks(
     q_norm = q.strip().lower() if q and q.strip() else ""
     genre_norm = genre.strip().lower() if genre and genre.strip() else ""
     camelot_norm = camelot.strip().upper() if camelot and camelot.strip() else ""
+    lang_norm = language.strip().lower() if language and language.strip() else ""
+    if lang_norm and lang_norm not in VALID_LANGUAGES_SET:
+        lang_norm = ""
 
     evaluated: list[tuple[Any, dict[str, Any]]] = []
     for cand in candidates:
@@ -1920,6 +1932,9 @@ def list_compatible_tracks(
 
         cand_camelot = str((cand.get("audio_features") or {}).get("camelot_code") or "").upper()
         if camelot_norm and cand_camelot != camelot_norm:
+            continue
+
+        if lang_norm and str(cand.get("language") or "unknown").lower() != lang_norm:
             continue
 
         ev = evaluate_track_compatibility(source_track, cand)
@@ -2249,3 +2264,97 @@ def delete_mix_transition(con: sqlite3.Connection, transition_id: int) -> bool:
             (int(transition_id),),
         )
     return cur.rowcount > 0
+
+
+def detect_library_languages(
+    con: sqlite3.Connection,
+    *,
+    media_root: Path,
+) -> dict[str, int]:
+    """Detecta idiomas 100 % offline solo en pistas con language='unknown'."""
+    rows = con.execute(
+        """
+        SELECT
+            t.track_id,
+            t.canonical_title,
+            (
+                SELECT ar.canonical_name
+                FROM track_artists ta
+                JOIN artists ar ON ar.artist_id = ta.artist_id
+                WHERE ta.track_id = t.track_id AND ta.artist_role = 'primary'
+                ORDER BY ta.billing_order ASC, ar.artist_id ASC
+                LIMIT 1
+            ) AS artist_name
+        FROM tracks t
+        WHERE COALESCE(t.language, 'unknown') = 'unknown'
+        ORDER BY t.track_id ASC;
+        """
+    ).fetchall()
+
+    processed = len(rows)
+    updates: list[tuple[str, int]] = []
+    for row in rows:
+        tid = int(row["track_id"])
+        lyr_payload = get_track_lyrics(con, tid, media_root=media_root)
+        lyrics_text = ""
+        if lyr_payload:
+            if lyr_payload.get("plain_lyrics"):
+                lyrics_text = str(lyr_payload["plain_lyrics"])
+            elif isinstance(lyr_payload.get("lines"), list) and lyr_payload["lines"]:
+                lyrics_text = "\n".join(str(ln.get("text") or "") for ln in lyr_payload["lines"])
+
+        detected = detect_track_language(
+            lyrics_text,
+            title=str(row["canonical_title"] or ""),
+            artist=str(row["artist_name"] or ""),
+        )
+        if detected != "unknown":
+            updates.append((detected, tid))
+
+    if updates:
+        with con:
+            con.executemany(
+                "UPDATE tracks SET language = ? WHERE track_id = ? AND COALESCE(language, 'unknown') = 'unknown';",
+                updates,
+            )
+
+    updated = len(updates)
+    return {
+        "processed": processed,
+        "updated": updated,
+        "unknown": processed - updated,
+    }
+
+
+def batch_update_track_language(
+    con: sqlite3.Connection,
+    *,
+    track_ids: list[int],
+    language: str,
+) -> dict[str, Any]:
+    """Asigna manualmente un idioma a un lote de pistas sin afectar otros campos."""
+    lang = str(language or "").strip().lower()
+    if lang not in VALID_LANGUAGES_SET:
+        raise ValueError(f"Idioma inválido: '{language}'.")
+
+    clean_ids: list[int] = []
+    seen: set[int] = set()
+    for raw_id in track_ids:
+        tid = int(raw_id)
+        if tid > 0 and tid not in seen:
+            seen.add(tid)
+            clean_ids.append(tid)
+    if not clean_ids:
+        raise ValueError("Debes seleccionar al menos una pista válida.")
+
+    placeholders = ",".join("?" for _ in clean_ids)
+    with con:
+        cur = con.execute(
+            f"UPDATE tracks SET language = ? WHERE track_id IN ({placeholders});",
+            [lang, *clean_ids],
+        )
+    return {
+        "language": lang,
+        "updated_count": int(cur.rowcount),
+        "track_ids": clean_ids,
+    }

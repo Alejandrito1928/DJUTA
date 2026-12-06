@@ -345,9 +345,13 @@
 
           if (isBar && b < totalBeats) {
             const barNum = Math.floor(b / 4) + 1;
+            const barW = (4 / totalBeats) * boxW;
+            ctx.save();
             ctx.font = "600 10px system-ui, sans-serif";
             ctx.fillStyle = "rgba(245, 247, 250, 0.72)";
-            ctx.fillText(`B${barNum}`, x + 4, 16);
+            ctx.textAlign = "center";
+            ctx.fillText(`B${barNum}`, x + barW * 0.5, 16);
+            ctx.restore();
           }
         }
       } else {
@@ -374,14 +378,19 @@
       ctx.lineWidth = 1.8;
       ctx.strokeRect(m.boxStartX, boxTop, boxW, boxBottom - boxTop);
 
-      // Etiquetas de cabecera (-3s, OUT/IN, +3s)
+      // Etiquetas de cabecera (-3s, OUT/IN, +3s) sin solapamiento con B1
+      ctx.save();
       ctx.font = "700 10px system-ui, sans-serif";
+      ctx.textAlign = "left";
       ctx.fillStyle = "rgba(245, 247, 250, 0.56)";
       ctx.fillText(`-${CONTEXT_PRE_SEC.toFixed(0)}s`, m.padX, 16);
       ctx.fillStyle = "#FBBF24";
-      ctx.fillText("OUT / IN", m.boxStartX + 4, boxTop - 8);
+      ctx.textAlign = "right";
+      ctx.fillText("OUT / IN", Math.max(m.padX + 74, m.boxStartX - 6), 16);
+      ctx.textAlign = "left";
       ctx.fillStyle = "rgba(245, 247, 250, 0.56)";
-      ctx.fillText(`+${CONTEXT_POST_SEC.toFixed(0)}s`, Math.max(m.boxEndX + 4, m.padX + m.usableW - 24), 16);
+      ctx.fillText(`+${CONTEXT_POST_SEC.toFixed(0)}s`, Math.max(m.boxEndX + 6, m.padX + m.usableW - 24), 16);
+      ctx.restore();
     }
 
     function drawPlayhead(m) {

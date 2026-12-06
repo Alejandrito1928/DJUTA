@@ -58,11 +58,13 @@
     selectedArtist: "",
     selectedAlbum: "",
     selectedCamelot: "",
+    selectedLanguage: "",
     selectedSort: "title",
     searchQuery: "",
     selectedTrackIds: new Set(),
     batchSelectedGenreIds: new Set(),
     autoTagInFlight: false,
+    preferSameLanguage: true,
     volume: 0.9,
     muted: false,
     listeningModeOverride: "autodj",
@@ -112,6 +114,8 @@
   const el = {
     connDot: document.getElementById("conn-dot"),
     connStatus: document.getElementById("conn-status"),
+    btnPlayer: document.getElementById("btn-player"),
+    btnMixStudio: document.getElementById("btn-mix-studio"),
     btnLibrary: document.getElementById("btn-library"),
     btnWrapped: document.getElementById("btn-wrapped"),
     btnCloseLibrary: document.getElementById("btn-close-library"),
@@ -133,9 +137,12 @@
     btnBatchAddGenres: document.getElementById("btn-batch-add-genres"),
     btnBatchRemoveGenres: document.getElementById("btn-batch-remove-genres"),
     btnBatchClearSel: document.getElementById("btn-batch-clear-sel"),
+    selectBatchLanguage: document.getElementById("select-batch-language"),
+    btnBatchApplyLanguage: document.getElementById("btn-batch-apply-language"),
     filterArtist: document.getElementById("filter-artist"),
     filterAlbum: document.getElementById("filter-album"),
     filterCamelot: document.getElementById("filter-camelot"),
+    filterLanguage: document.getElementById("filter-language"),
     filterSort: document.getElementById("filter-sort"),
     libraryCounter: document.getElementById("library-counter"),
     btnClearFilters: document.getElementById("btn-clear-filters"),
@@ -150,11 +157,13 @@
     selectRiverMode: document.getElementById("select-river-mode"),
     lufsPill: document.getElementById("lufs-pill"),
     toggleLufsNorm: document.getElementById("toggle-lufs-norm"),
+    toggleAutoDjSameLang: document.getElementById("toggle-autodj-same-lang"),
     btnToggleTrackStats: document.getElementById("btn-toggle-track-stats"),
     trackStatsHint: document.getElementById("track-stats-hint"),
     btnRecalcLufs: document.getElementById("btn-recalc-lufs"),
     btnCleanupOrphans: document.getElementById("btn-cleanup-orphans"),
     btnAutoTagSettings: document.getElementById("btn-auto-tag-settings"),
+    btnDetectLanguages: document.getElementById("btn-detect-languages"),
     btnAutoTagLibrary: document.getElementById("btn-auto-tag-library"),
     autoTagStatus: document.getElementById("auto-tag-status"),
     maintenanceStatus: document.getElementById("maintenance-status"),
@@ -318,9 +327,40 @@
         crossfadeSec: Math.max(0, Number(state.crossfadeSec || 0)),
         riverMode: state.riverMode,
         lufsNormEnabled: Boolean(state.lufsNormEnabled),
+        preferSameLanguage: Boolean(state.preferSameLanguage),
       };
       window.localStorage.setItem(UI_PREFS_STORAGE_KEY, JSON.stringify(payload));
     } catch (_) {}
+  }
+
+  function updateAutoDjLangToggleUI() {
+    if (!el.toggleAutoDjSameLang) return;
+    el.toggleAutoDjSameLang.classList.toggle("is-active-norm", state.preferSameLanguage);
+    el.toggleAutoDjSameLang.setAttribute("aria-pressed", state.preferSameLanguage ? "true" : "false");
+    el.toggleAutoDjSameLang.textContent = state.preferSameLanguage
+      ? "✓ Auto-DJ: Priorizar mismo idioma"
+      : "Auto-DJ: Idioma libre";
+  }
+
+  function syncTopNavTabs() {
+    const libOpen = Boolean(el.libraryDrawer && !el.libraryDrawer.classList.contains("hidden"));
+    const wrappedOpen = Boolean(el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden"));
+    const mixView = document.getElementById("mix-studio-view");
+    const mixOpen = Boolean(mixView && !mixView.classList.contains("hidden"));
+    const activeTab = libOpen ? "library" : (wrappedOpen ? "wrapped" : (mixOpen ? "mix" : "player"));
+
+    const map = [
+      [el.btnPlayer, "player"],
+      [el.btnMixStudio, "mix"],
+      [el.btnLibrary, "library"],
+      [el.btnWrapped, "wrapped"],
+    ];
+    for (const [btn, key] of map) {
+      if (!btn) continue;
+      const isAct = activeTab === key;
+      btn.classList.toggle("is-active", isAct);
+      btn.setAttribute("aria-selected", isAct ? "true" : "false");
+    }
   }
 
   function updateLufsToggleUI() {
@@ -338,6 +378,7 @@
       if (!raw) {
         applyRiverMode("auto");
         updateLufsToggleUI();
+        updateAutoDjLangToggleUI();
         return;
       }
       const parsed = JSON.parse(raw);
@@ -360,6 +401,9 @@
         if (typeof parsed.lufsNormEnabled === "boolean") {
           state.lufsNormEnabled = parsed.lufsNormEnabled;
         }
+        if (typeof parsed.preferSameLanguage === "boolean") {
+          state.preferSameLanguage = parsed.preferSameLanguage;
+        }
       }
     } catch (_) {}
 
@@ -370,6 +414,7 @@
     if (el.selectCrossfade) el.selectCrossfade.value = String(state.crossfadeSec);
     applyRiverMode(state.riverMode);
     updateLufsToggleUI();
+    updateAutoDjLangToggleUI();
     applyDeckGains(true);
   }
 
@@ -1047,6 +1092,7 @@
     const params = new URLSearchParams({
       current_track_id: String(currentTrack.track_id),
       mode: state.listeningModeOverride || "autodj",
+      prefer_same_language: state.preferSameLanguage ? "true" : "false",
     });
     if (excludeParam) params.set("exclude_ids", excludeParam);
 
@@ -1430,6 +1476,7 @@
       state.selectedArtist ||
       state.selectedAlbum ||
       state.selectedCamelot ||
+      state.selectedLanguage ||
       (state.selectedSort && state.selectedSort !== "title")
     );
   }
@@ -1442,11 +1489,13 @@
     state.selectedArtist = "";
     state.selectedAlbum = "";
     state.selectedCamelot = "";
+    state.selectedLanguage = "";
     state.selectedSort = "title";
     if (el.searchInput) el.searchInput.value = "";
     if (el.filterArtist) el.filterArtist.value = "";
     if (el.filterAlbum) el.filterAlbum.value = "";
     if (el.filterCamelot) el.filterCamelot.value = "";
+    if (el.filterLanguage) el.filterLanguage.value = "";
     if (el.filterSort) el.filterSort.value = "title";
     refreshCatalog({ append: false });
   }
@@ -1853,18 +1902,27 @@
       const genreTagsHtml = t.genres && t.genres.length
         ? t.genres.map((gn) => `<span class="lib-genre-tag">${escapeHtml(gn)}</span>`).join("")
         : `<span class="lib-genre-tag lib-genre-tag-empty">Sin género</span>`;
+      const langVal = String(t.language || "unknown").toLowerCase();
+      const langCodeMap = { es: "ES", en: "EN", pt: "PT", ja: "JA", instrumental: "INST" };
+      const langBadgeHtml = langCodeMap[langVal]
+        ? `<span class="lang-badge" title="Idioma: ${langCodeMap[langVal]}">${langCodeMap[langVal]}</span>`
+        : "";
 
       hit.innerHTML = `
         ${thumbHtml}
         <div class="lib-meta">
           <div class="lib-title">${escapeHtml(t.title)}</div>
           <div class="lib-sub">${escapeHtml(t.primary_artist)}${t.album_title ? " · " + escapeHtml(t.album_title) : ""}</div>
-          <div class="lib-genre-row">${genreTagsHtml}</div>
+          <div class="lib-genre-row">${langBadgeHtml}${genreTagsHtml}</div>
         </div>
       `;
       hit.addEventListener("click", () => {
+        if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.isOpen === "function" && window.DJUTA_MIX_STUDIO.isOpen()) {
+          window.DJUTA_MIX_STUDIO.close();
+        }
         loadTrackByIndex(idx, true, "clickrow");
         el.libraryDrawer.classList.add("hidden");
+        syncTopNavTabs();
       });
 
       const favBtn = document.createElement("button");
@@ -1940,6 +1998,7 @@
     if (state.selectedArtist) params.set("artist", state.selectedArtist);
     if (state.selectedAlbum) params.set("album", state.selectedAlbum);
     if (state.selectedCamelot) params.set("camelot", state.selectedCamelot);
+    if (state.selectedLanguage) params.set("language", state.selectedLanguage);
 
     const albParams = new URLSearchParams({ playable_only: "true" });
     if (state.searchQuery) albParams.set("q", state.searchQuery);
@@ -2630,16 +2689,72 @@
 
   el.btnFullscreen.addEventListener("click", toggleFullscreen);
 
+  if (el.btnPlayer) {
+    el.btnPlayer.addEventListener("click", () => {
+      setSettingsPopoverOpen(false);
+      el.libraryDrawer.classList.add("hidden");
+      if (el.wrappedDrawer) el.wrappedDrawer.classList.add("hidden");
+      if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.isOpen === "function" && window.DJUTA_MIX_STUDIO.isOpen()) {
+        window.DJUTA_MIX_STUDIO.close();
+      }
+      syncTopNavTabs();
+    });
+  }
+
+  if (el.toggleAutoDjSameLang) {
+    el.toggleAutoDjSameLang.addEventListener("click", () => {
+      state.preferSameLanguage = !state.preferSameLanguage;
+      updateAutoDjLangToggleUI();
+      saveUiPrefs();
+      state.incomingRecommendation = null;
+      const cur = getCurrentTrack();
+      if (cur) fetchAndPreloadNextTrack(cur);
+    });
+  }
+
+  if (el.btnDetectLanguages) {
+    el.btnDetectLanguages.addEventListener("click", async () => {
+      el.btnDetectLanguages.disabled = true;
+      if (el.maintenanceStatus) {
+        el.maintenanceStatus.textContent = "Detectando idiomas offline en letras locales…";
+      }
+      try {
+        const res = await fetch("/api/library/detect-languages", { method: "POST" });
+        if (res.ok) {
+          const data = await res.json();
+          if (el.maintenanceStatus) {
+            el.maintenanceStatus.textContent = `Idiomas OK: ${data.updated} detectadas de ${data.processed} pendientes (${data.unknown} sin letra/indeterminadas).`;
+          }
+          await refreshCatalog({ append: false });
+          if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.refreshCatalog === "function") {
+            window.DJUTA_MIX_STUDIO.refreshCatalog();
+          }
+        } else if (el.maintenanceStatus) {
+          el.maintenanceStatus.textContent = "Error al detectar idiomas offline.";
+        }
+      } catch (_) {
+        if (el.maintenanceStatus) el.maintenanceStatus.textContent = "Error de red al detectar idiomas.";
+      } finally {
+        el.btnDetectLanguages.disabled = false;
+      }
+    });
+  }
+
   el.btnLibrary.addEventListener("click", () => {
     setSettingsPopoverOpen(false);
     if (el.wrappedDrawer) el.wrappedDrawer.classList.add("hidden");
     el.libraryDrawer.classList.remove("hidden");
+    syncTopNavTabs();
   });
   el.btnCloseLibrary.addEventListener("click", () => {
     el.libraryDrawer.classList.add("hidden");
+    syncTopNavTabs();
   });
   el.libraryDrawer.addEventListener("click", (evt) => {
-    if (evt.target === el.libraryDrawer) el.libraryDrawer.classList.add("hidden");
+    if (evt.target === el.libraryDrawer) {
+      el.libraryDrawer.classList.add("hidden");
+      syncTopNavTabs();
+    }
   });
 
   if (el.btnWrapped && el.wrappedDrawer) {
@@ -2647,17 +2762,22 @@
       setSettingsPopoverOpen(false);
       el.libraryDrawer.classList.add("hidden");
       el.wrappedDrawer.classList.remove("hidden");
+      syncTopNavTabs();
       loadWrappedDashboard();
     });
   }
   if (el.btnCloseWrapped && el.wrappedDrawer) {
     el.btnCloseWrapped.addEventListener("click", () => {
       el.wrappedDrawer.classList.add("hidden");
+      syncTopNavTabs();
     });
   }
   if (el.wrappedDrawer) {
     el.wrappedDrawer.addEventListener("click", (evt) => {
-      if (evt.target === el.wrappedDrawer) el.wrappedDrawer.classList.add("hidden");
+      if (evt.target === el.wrappedDrawer) {
+        el.wrappedDrawer.classList.add("hidden");
+        syncTopNavTabs();
+      }
     });
   }
   if (el.btnRefreshWrapped) {
@@ -2713,6 +2833,39 @@
   if (el.btnBatchRemoveGenres) {
     el.btnBatchRemoveGenres.addEventListener("click", () => applyBatchGenres("remove"));
   }
+  if (el.btnBatchApplyLanguage && el.selectBatchLanguage) {
+    el.btnBatchApplyLanguage.addEventListener("click", async () => {
+      const trackIds = Array.from(state.selectedTrackIds);
+      const language = el.selectBatchLanguage.value || "unknown";
+      if (!trackIds.length) return;
+      el.btnBatchApplyLanguage.disabled = true;
+      try {
+        const res = await fetch("/api/library/language", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ track_ids: trackIds, language }),
+        });
+        if (res.ok) {
+          const idSet = new Set(trackIds);
+          for (const t of state.tracks) {
+            if (idSet.has(t.track_id)) t.language = language;
+          }
+          for (const deck of [state.decks.A, state.decks.B]) {
+            if (deck.track && idSet.has(deck.track.track_id)) deck.track.language = language;
+          }
+          if (state.selectedLanguage) {
+            await refreshCatalog({ append: false });
+          } else {
+            renderDrawerList();
+          }
+          if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.refreshCatalog === "function") {
+            window.DJUTA_MIX_STUDIO.refreshCatalog();
+          }
+        }
+      } catch (_) {}
+      el.btnBatchApplyLanguage.disabled = false;
+    });
+  }
   if (el.btnAutoTagLibrary) {
     el.btnAutoTagLibrary.addEventListener("click", () => runAutoTagGenres("library"));
   }
@@ -2759,6 +2912,12 @@
   if (el.filterCamelot) {
     el.filterCamelot.addEventListener("change", () => {
       state.selectedCamelot = el.filterCamelot.value;
+      refreshCatalog({ append: false });
+    });
+  }
+  if (el.filterLanguage) {
+    el.filterLanguage.addEventListener("change", () => {
+      state.selectedLanguage = el.filterLanguage.value;
       refreshCatalog({ append: false });
     });
   }
@@ -2818,6 +2977,7 @@
       if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
         el.wrappedDrawer.classList.add("hidden");
       }
+      syncTopNavTabs();
       return;
     }
     if (window.DJUTA_PLAYER && window.DJUTA_PLAYER.isMixStudioOpen()) return;
@@ -2864,7 +3024,9 @@
       const view = document.getElementById("mix-studio-view");
       return Boolean(view && !view.classList.contains("hidden"));
     },
+    syncTopNavTabs,
   };
 
+  syncTopNavTabs();
   bootstrap();
 })();

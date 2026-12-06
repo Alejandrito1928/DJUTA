@@ -228,6 +228,7 @@ def score_transition(
     track_b: dict[str, Any],
     *,
     mode: DjMode = "autodj",
+    prefer_same_language: bool = True,
 ) -> DjRecommendation:
     """Calcula la puntuación compuesta (0-100) y motivo legible entre dos pistas."""
     feat_a = track_a.get("audio_features") or {}
@@ -253,6 +254,17 @@ def score_transition(
     same_genre = bool(mg_a and mg_b and mg_a == mg_b)
     genre_bonus = 7.0 if same_genre else 0.0
 
+    lang_a = str(track_a.get("language") or "unknown").lower()
+    lang_b = str(track_b.get("language") or "unknown").lower()
+    lang_adj = 0.0
+    same_lang = False
+    if prefer_same_language and lang_a != "unknown" and lang_b != "unknown":
+        if lang_a == lang_b:
+            lang_adj = 8.0
+            same_lang = True
+        else:
+            lang_adj = -10.0
+
     mode_adj = 0.0
     is_bg_b = bool(track_b.get("is_study_background")) or mg_b in ("piano_estudio", "instrumental_fondo")
     if mode == "study_bg":
@@ -265,7 +277,7 @@ def score_transition(
         elif bpm_b is not None and float(bpm_b) >= 125.0:
             mode_adj = -10.0
 
-    raw_total = (0.50 * cam_score) + (0.35 * bpm_score) + (0.08 * energy_score) + genre_bonus + mode_adj
+    raw_total = (0.50 * cam_score) + (0.35 * bpm_score) + (0.08 * energy_score) + genre_bonus + lang_adj + mode_adj
     final_score = round(max(0.0, min(100.0, raw_total)), 1)
 
     if final_score >= 78.0 and cam_rel in ("exact_match", "adjacent_fifth", "relative_mode"):
@@ -290,6 +302,8 @@ def score_transition(
     ]
     if same_genre:
         reason_parts.append("Mismo género")
+    if same_lang:
+        reason_parts.append("Mismo idioma")
 
     return DjRecommendation(
         track=track_b,
@@ -333,6 +347,7 @@ def recommend_next_track(
     exclude_ids: Sequence[int] = (),
     prefer_tier: str = "flac_archive",
     active_eq: EqProfileSpec | None = None,
+    prefer_same_language: bool = True,
 ) -> DjRecommendation | None:
     """Selecciona la siguiente pista óptima manteniendo anti-repetición y caso borde de 2 pistas."""
     eq = active_eq or get_active_eq_profile(con)
@@ -392,7 +407,13 @@ def recommend_next_track(
     recency_rank = {tid: idx for idx, tid in enumerate(exclude_order)}
 
     scored: list[DjRecommendation] = [
-        score_transition(current_track, cand, mode=mode) for cand in candidates
+        score_transition(
+            current_track,
+            cand,
+            mode=mode,
+            prefer_same_language=prefer_same_language,
+        )
+        for cand in candidates
     ]
     scored.sort(
         key=lambda rec: (
@@ -415,6 +436,7 @@ def build_dj_plan(
     crossfade_s: float = 10.0,
     prefer_tier: str = "flac_archive",
     active_eq: EqProfileSpec | None = None,
+    prefer_same_language: bool = True,
 ) -> DjPlanResult:
     """Planifica una secuencia ordenada de pistas con métricas entre cada par consecutivo."""
     eq = active_eq or get_active_eq_profile(con)
@@ -448,7 +470,15 @@ def build_dj_plan(
         if not remaining:
             break
 
-        scored = [score_transition(current, cand, mode=mode) for cand in remaining]
+        scored = [
+            score_transition(
+                current,
+                cand,
+                mode=mode,
+                prefer_same_language=prefer_same_language,
+            )
+            for cand in remaining
+        ]
         scored.sort(
             key=lambda rec: (
                 -rec.score,

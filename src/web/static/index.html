@@ -23,18 +23,21 @@
       <span class="conn-badge" id="conn-status">Conectando…</span>
     </div>
 
-    <nav class="top-bar-actions" aria-label="Accesos rápidos">
-      <button type="button" class="top-btn" id="btn-library" title="Abrir biblioteca local">
-        Biblioteca
-      </button>
-
-      <button type="button" class="top-btn" id="btn-wrapped" title="Estadísticas locales DJUTA Wrapped">
-        Wrapped
-      </button>
-
-      <button type="button" class="top-btn" id="btn-mix-studio" title="Abrir Mix Studio (Mezcla A → B)" aria-pressed="false">
-        Mix Studio
-      </button>
+    <nav class="top-bar-actions" aria-label="Navegación principal">
+      <div class="top-nav-tabs" role="tablist" aria-label="Vistas principales">
+        <button type="button" class="top-btn top-tab-btn is-active" id="btn-player" role="tab" aria-selected="true" title="Ir al Reproductor principal">
+          Reproductor
+        </button>
+        <button type="button" class="top-btn top-tab-btn" id="btn-mix-studio" role="tab" aria-selected="false" aria-pressed="false" title="Abrir Mix Studio (Mezcla A → B)">
+          Mix Studio
+        </button>
+        <button type="button" class="top-btn top-tab-btn" id="btn-library" role="tab" aria-selected="false" title="Abrir biblioteca local">
+          Biblioteca
+        </button>
+        <button type="button" class="top-btn top-tab-btn" id="btn-wrapped" role="tab" aria-selected="false" title="Estadísticas locales DJUTA Wrapped">
+          Wrapped
+        </button>
+      </div>
 
       <label class="top-control" title="Modo de reproducción y Auto-DJ">
         <span class="sr-only">Modo de escucha</span>
@@ -109,6 +112,12 @@
       </button>
     </div>
 
+    <div class="settings-field">
+      <button type="button" class="settings-toggle-btn is-active-norm" id="toggle-autodj-same-lang" aria-pressed="true">
+        ✓ Auto-DJ: Priorizar mismo idioma
+      </button>
+    </div>
+
     <div class="settings-divider"></div>
 
     <div class="settings-field">
@@ -128,6 +137,9 @@
       </div>
       <button type="button" class="settings-action-btn settings-action-full" id="btn-auto-tag-settings">
         Auto-etiquetar géneros (MusicBrainz / iTunes)
+      </button>
+      <button type="button" class="settings-action-btn settings-action-full" id="btn-detect-languages">
+        Detectar idiomas (Offline)
       </button>
       <p class="settings-hint" id="maintenance-status">Verifica BD o calcula sonoridad BS.1770-4 en CPU.</p>
     </div>
@@ -269,21 +281,21 @@
     </div>
   </footer>
 
-  <!-- Vista dedicada Mix Studio (pantalla completa) -->
+  <!-- Vista dedicada Mix Studio (pantalla completa compacta y unificada) -->
   <section class="mix-studio-view hidden" id="mix-studio-view" aria-label="Mix Studio">
     <div class="mix-studio-topbar">
       <div class="mix-studio-heading">
-        <span class="mix-studio-pill">FASE 5B · MIX STUDIO VISUAL</span>
+        <span class="mix-studio-pill">MIX STUDIO</span>
         <h1>Mix Studio</h1>
         <span class="mix-studio-sub">Dual Deck · Editor Visual · EQ Web Audio · -18 LUFS</span>
       </div>
       <div class="mix-studio-top-actions">
         <span class="mix-status-msg" id="mix-status-msg">Carga pistas en Deck A y Deck B para diseñar tu mezcla.</span>
-        <button type="button" class="top-btn" id="btn-mix-back">← Volver al Reproductor</button>
+        <button type="button" class="top-btn" id="btn-mix-back">← Reproductor</button>
       </div>
     </div>
 
-    <!-- Zona superior: Dual Deck + Mixer Core -->
+    <!-- Zona superior compacta de 2 columnas: Deck A + Deck B (con EQ integrado) -->
     <div class="mix-decks-grid">
       <!-- Deck A (Salida) -->
       <article class="mix-deck-card" id="mix-deck-a" aria-label="Deck A Salida">
@@ -293,7 +305,10 @@
             <div id="mix-a-cover-fallback" class="mix-deck-cover-fallback" aria-hidden="true">A</div>
           </div>
           <div class="mix-deck-meta">
-            <span class="mix-deck-role mix-role-a">DECK A · SALIDA</span>
+            <div class="mix-deck-role-row">
+              <span class="mix-deck-role mix-role-a">DECK A · SALIDA</span>
+              <span class="lang-badge hidden" id="mix-a-lang"></span>
+            </div>
             <h2 class="mix-deck-title" id="mix-a-title">Sin pista en Deck A</h2>
             <p class="mix-deck-artist" id="mix-a-artist">Elige una pista del catálogo inferior</p>
             <div class="mix-deck-chips">
@@ -305,7 +320,7 @@
         </div>
 
         <div class="mix-waveform-wrap">
-          <canvas id="mix-a-waveform" class="mix-waveform-canvas" width="480" height="84" aria-label="Forma de onda Deck A"></canvas>
+          <canvas id="mix-a-waveform" class="mix-waveform-canvas" width="480" height="52" aria-label="Forma de onda Deck A"></canvas>
         </div>
 
         <div class="mix-deck-controls">
@@ -321,111 +336,31 @@
             </label>
           </div>
         </div>
-      </article>
 
-      <!-- Mesa central de mezcla (Mixer Core) -->
-      <section class="mix-mixer-core" id="mix-mixer-core" aria-label="Mesa central de mezcla">
-        <div class="mix-compat-box" id="mix-compat-box">
-          <div class="mix-compat-top">
-            <span class="mix-compat-title">Compatibilidad A → B</span>
-            <span class="compat-badge is-free" id="mix-compat-badge">-- / 100</span>
+        <div class="mix-deck-eq" aria-label="EQ Deck A">
+          <div class="mix-eq-col-head">
+            <span>EQ Deck A</span>
+            <button type="button" class="mix-mini-btn" id="mix-eq-a-reset" title="Resetear EQ Deck A">0 dB</button>
           </div>
-          <p class="mix-compat-reason" id="mix-compat-reason">Carga Deck A y Deck B para analizar armonía y BPM.</p>
-        </div>
-
-        <div class="mix-crossfader-box">
-          <div class="mix-crossfader-labels">
-            <span>Deck A</span>
-            <strong id="mix-crossfader-val">100% A · 0% B</strong>
-            <span>Deck B</span>
-          </div>
-          <div class="mix-monitor-row">
-            <span class="mix-monitor-badge" id="mix-monitor-badge">En espera</span>
-          </div>
-          <input type="range" id="mix-crossfader" class="mix-crossfader-slider" min="0" max="100" step="1" value="0" aria-label="Crossfader A hacia B" />
-        </div>
-
-        <div class="mix-options-grid">
-          <label class="mix-field">
-            <span>Curva</span>
-            <select id="mix-curve-select" class="facet-select">
-              <option value="equal_power" selected>Equal-Power</option>
-              <option value="linear">Lineal</option>
-              <option value="fast_cut">Corte rápido</option>
-            </select>
-          </label>
-          <label class="mix-field">
-            <span>Duración</span>
-            <select id="mix-duration-select" class="facet-select">
-              <option value="4">4s</option>
-              <option value="8" selected>8s</option>
-              <option value="12">12s</option>
-              <option value="16">16s</option>
-            </select>
-          </label>
-        </div>
-
-        <!-- EQ de 3 bandas por Deck + Bass Swap -->
-        <div class="mix-eq-grid">
-          <div class="mix-eq-col">
-            <div class="mix-eq-col-head">
-              <span>EQ Deck A</span>
-              <button type="button" class="mix-mini-btn" id="mix-eq-a-reset" title="Resetear EQ Deck A">0 dB</button>
-            </div>
-            <label class="mix-eq-band">
+          <div class="mix-deck-eq-sliders">
+            <label class="mix-eq-band-inline">
               <span>Graves</span>
               <input type="range" id="mix-eq-a-low" min="-24" max="6" step="0.5" value="0" />
               <span class="mix-eq-val" id="mix-eq-a-low-val">0 dB</span>
             </label>
-            <label class="mix-eq-band">
+            <label class="mix-eq-band-inline">
               <span>Medios</span>
               <input type="range" id="mix-eq-a-mid" min="-24" max="6" step="0.5" value="0" />
               <span class="mix-eq-val" id="mix-eq-a-mid-val">0 dB</span>
             </label>
-            <label class="mix-eq-band">
+            <label class="mix-eq-band-inline">
               <span>Agudos</span>
               <input type="range" id="mix-eq-a-high" min="-24" max="6" step="0.5" value="0" />
               <span class="mix-eq-val" id="mix-eq-a-high-val">0 dB</span>
             </label>
           </div>
-
-          <div class="mix-eq-col">
-            <div class="mix-eq-col-head">
-              <span>EQ Deck B</span>
-              <button type="button" class="mix-mini-btn" id="mix-eq-b-reset" title="Resetear EQ Deck B">0 dB</button>
-            </div>
-            <label class="mix-eq-band">
-              <span>Graves</span>
-              <input type="range" id="mix-eq-b-low" min="-24" max="6" step="0.5" value="0" />
-              <span class="mix-eq-val" id="mix-eq-b-low-val">0 dB</span>
-            </label>
-            <label class="mix-eq-band">
-              <span>Medios</span>
-              <input type="range" id="mix-eq-b-mid" min="-24" max="6" step="0.5" value="0" />
-              <span class="mix-eq-val" id="mix-eq-b-mid-val">0 dB</span>
-            </label>
-            <label class="mix-eq-band">
-              <span>Agudos</span>
-              <input type="range" id="mix-eq-b-high" min="-24" max="6" step="0.5" value="0" />
-              <span class="mix-eq-val" id="mix-eq-b-high-val">0 dB</span>
-            </label>
-          </div>
         </div>
-
-        <div class="mix-mixer-actions">
-          <button type="button" class="settings-toggle-btn mix-bass-swap-btn" id="mix-bass-swap" aria-pressed="false">
-            Bass Swap: Desactivado
-          </button>
-          <button type="button" class="mix-preview-btn" id="mix-btn-preview">
-            ▶ Probar Transición (A → B)
-          </button>
-        </div>
-
-        <div class="mix-save-row">
-          <input type="text" id="mix-notes-input" class="search-input mix-notes-input" placeholder="Nota breve opcional (ej. Bass swap en estribillo)…" maxlength="200" />
-          <button type="button" class="batch-action-btn batch-action-primary" id="mix-btn-save">Guardar Transición</button>
-        </div>
-      </section>
+      </article>
 
       <!-- Deck B (Entrada) -->
       <article class="mix-deck-card" id="mix-deck-b" aria-label="Deck B Entrada">
@@ -435,7 +370,10 @@
             <div id="mix-b-cover-fallback" class="mix-deck-cover-fallback" aria-hidden="true">B</div>
           </div>
           <div class="mix-deck-meta">
-            <span class="mix-deck-role mix-role-b">DECK B · ENTRADA</span>
+            <div class="mix-deck-role-row">
+              <span class="mix-deck-role mix-role-b">DECK B · ENTRADA</span>
+              <span class="lang-badge hidden" id="mix-b-lang"></span>
+            </div>
             <h2 class="mix-deck-title" id="mix-b-title">Sin pista en Deck B</h2>
             <p class="mix-deck-artist" id="mix-b-artist">Elige una pista compatible abajo</p>
             <div class="mix-deck-chips">
@@ -447,7 +385,7 @@
         </div>
 
         <div class="mix-waveform-wrap">
-          <canvas id="mix-b-waveform" class="mix-waveform-canvas" width="480" height="84" aria-label="Forma de onda Deck B"></canvas>
+          <canvas id="mix-b-waveform" class="mix-waveform-canvas" width="480" height="52" aria-label="Forma de onda Deck B"></canvas>
         </div>
 
         <div class="mix-deck-controls">
@@ -468,15 +406,59 @@
             <button type="button" class="mix-mini-btn" id="mix-b-rate-reset" title="Restaurar velocidad original 1.0x">1.0x</button>
           </div>
         </div>
+
+        <div class="mix-deck-eq" aria-label="EQ Deck B">
+          <div class="mix-eq-col-head">
+            <span>EQ Deck B</span>
+            <button type="button" class="mix-mini-btn" id="mix-eq-b-reset" title="Resetear EQ Deck B">0 dB</button>
+          </div>
+          <div class="mix-deck-eq-sliders">
+            <label class="mix-eq-band-inline">
+              <span>Graves</span>
+              <input type="range" id="mix-eq-b-low" min="-24" max="6" step="0.5" value="0" />
+              <span class="mix-eq-val" id="mix-eq-b-low-val">0 dB</span>
+            </label>
+            <label class="mix-eq-band-inline">
+              <span>Medios</span>
+              <input type="range" id="mix-eq-b-mid" min="-24" max="6" step="0.5" value="0" />
+              <span class="mix-eq-val" id="mix-eq-b-mid-val">0 dB</span>
+            </label>
+            <label class="mix-eq-band-inline">
+              <span>Agudos</span>
+              <input type="range" id="mix-eq-b-high" min="-24" max="6" step="0.5" value="0" />
+              <span class="mix-eq-val" id="mix-eq-b-high-val">0 dB</span>
+            </label>
+          </div>
+        </div>
       </article>
     </div>
 
-    <!-- Zona central destacada: Editor Visual de Transiciones estilo Spotify -->
+    <!-- Franja central delgada: Compatibilidad A -> B + Crossfader + Bass Swap -->
+    <section class="mix-center-strip" id="mix-mixer-core" aria-label="Consola de mezcla">
+      <div class="mix-compat-inline" id="mix-compat-box">
+        <span class="mix-compat-title">Compatibilidad A → B</span>
+        <span class="compat-badge is-free" id="mix-compat-badge">-- / 100</span>
+        <span class="mix-compat-reason" id="mix-compat-reason">Carga Deck A y Deck B para analizar armonía y BPM.</span>
+      </div>
+
+      <div class="mix-crossfader-inline">
+        <span class="mix-cf-end">Deck A</span>
+        <input type="range" id="mix-crossfader" class="mix-crossfader-slider" min="0" max="100" step="1" value="0" aria-label="Crossfader A hacia B" />
+        <span class="mix-cf-end">Deck B</span>
+        <strong class="mix-cf-readout" id="mix-crossfader-val">100% A · 0% B</strong>
+        <span class="mix-monitor-badge" id="mix-monitor-badge">En espera</span>
+      </div>
+
+      <button type="button" class="settings-toggle-btn mix-bass-swap-btn mix-bass-swap-inline" id="mix-bass-swap" aria-pressed="false">
+        Bass Swap: Desactivado
+      </button>
+    </section>
+
+    <!-- Centro protagonista: Editor Visual de Transiciones estilo Spotify -->
     <section class="mix-visual-panel" id="mix-visual-panel" aria-label="Editor Visual de Transiciones">
       <div class="mix-visual-head">
         <div class="mix-visual-title-group">
           <h2>Editor Visual de Transiciones</h2>
-          <span class="mix-visual-summary" id="mix-visual-summary">4 barras · 8.0s · Mezcla suave</span>
         </div>
 
         <div class="mix-visual-controls">
@@ -498,7 +480,7 @@
       </div>
 
       <div class="mix-visual-canvas-wrap">
-        <canvas id="mix-visual-canvas" class="mix-visual-canvas" width="1120" height="260" aria-label="Editor visual de transición A hacia B"></canvas>
+        <canvas id="mix-visual-canvas" class="mix-visual-canvas" width="1120" height="220" aria-label="Editor visual de transición A hacia B"></canvas>
       </div>
 
       <div class="mix-nudge-bar">
@@ -511,10 +493,9 @@
         </div>
 
         <div class="mix-nudge-center">
-          <button type="button" class="mix-preview-btn mix-visual-preview-btn" id="mix-visual-preview-btn">
+          <button type="button" class="mix-preview-btn mix-visual-preview-btn" id="mix-btn-preview">
             ▶ Probar Transición (A → B)
           </button>
-          <span class="mix-visual-hint">Arrastra los nodos para moldear volumen o arrastra las ondas para alinear.</span>
         </div>
 
         <div class="mix-nudge-group" aria-label="Ajuste fino Deck B In">
@@ -523,6 +504,14 @@
           <button type="button" class="mix-nudge-btn" id="mix-nudge-b-half-minus" title="Mover In de Deck B 0.5s atrás">-0.5s</button>
           <button type="button" class="mix-nudge-btn" id="mix-nudge-b-half-plus" title="Mover In de Deck B 0.5s adelante">+0.5s</button>
           <button type="button" class="mix-nudge-btn" id="mix-nudge-b-beat-plus" title="Mover In de Deck B 1 beat adelante">+1 beat</button>
+        </div>
+      </div>
+
+      <div class="mix-visual-save-row">
+        <span class="mix-visual-hint">Arrastra los nodos para moldear volumen o arrastra las ondas para alinear.</span>
+        <div class="mix-save-row">
+          <input type="text" id="mix-notes-input" class="search-input mix-notes-input" placeholder="Nota breve opcional (ej. Corte tardío en estribillo)…" maxlength="200" />
+          <button type="button" class="batch-action-btn batch-action-primary" id="mix-btn-save">Guardar Transición</button>
         </div>
       </div>
     </section>
@@ -542,6 +531,15 @@
           </select>
           <select id="mix-catalog-camelot" class="facet-select mix-toolbar-select" aria-label="Filtrar catálogo por Camelot">
             <option value="">Camelot: Todas</option>
+          </select>
+          <select id="mix-catalog-language" class="facet-select mix-toolbar-select" aria-label="Filtrar catálogo por idioma">
+            <option value="">Idioma: Todos</option>
+            <option value="es">Español (ES)</option>
+            <option value="en">Inglés (EN)</option>
+            <option value="pt">Portugués (PT)</option>
+            <option value="ja">Japonés (JA)</option>
+            <option value="instrumental">Instrumental</option>
+            <option value="unknown">Sin idioma</option>
           </select>
           <label class="select-visible-label mix-compat-toggle">
             <input type="checkbox" id="mix-sort-compat" checked />
@@ -582,6 +580,15 @@
           <select id="filter-camelot" class="facet-select" aria-label="Filtrar por clave Camelot">
             <option value="">Camelot: Todas</option>
           </select>
+          <select id="filter-language" class="facet-select" aria-label="Filtrar por idioma">
+            <option value="">Idioma: Todos</option>
+            <option value="es">Español (ES)</option>
+            <option value="en">Inglés (EN)</option>
+            <option value="pt">Portugués (PT)</option>
+            <option value="ja">Japonés (JA)</option>
+            <option value="instrumental">Instrumental</option>
+            <option value="unknown">Sin idioma</option>
+          </select>
           <select id="filter-sort" class="facet-select" aria-label="Ordenar biblioteca">
             <option value="title" selected>Orden: Título A-Z</option>
             <option value="artist_album">Orden: Artista / Álbum</option>
@@ -620,6 +627,17 @@
         <div class="batch-actions-row">
           <button type="button" class="batch-action-btn batch-action-primary" id="btn-batch-add-genres">+ Añadir seleccionados</button>
           <button type="button" class="batch-action-btn batch-action-danger" id="btn-batch-remove-genres">− Quitar seleccionados</button>
+        </div>
+        <div class="batch-lang-row">
+          <select id="select-batch-language" class="facet-select batch-lang-select" aria-label="Idioma para lote seleccionado">
+            <option value="es">Español (ES)</option>
+            <option value="en">Inglés (EN)</option>
+            <option value="pt">Portugués (PT)</option>
+            <option value="ja">Japonés (JA)</option>
+            <option value="instrumental">Instrumental</option>
+            <option value="unknown">Sin idioma</option>
+          </select>
+          <button type="button" class="batch-action-btn" id="btn-batch-apply-language">Aplicar idioma</button>
         </div>
       </div>
 

@@ -117,6 +117,8 @@ CREATE TABLE IF NOT EXISTS tracks (
     original_release_year   INTEGER CHECK (original_release_year IS NULL OR (original_release_year BETWEEN 1500 AND 2100)),
     duration_ms_canonical   INTEGER CHECK (duration_ms_canonical IS NULL OR duration_ms_canonical > 0),
     language_code           TEXT,                       -- ISO 639-1 ('en', 'es', 'ja', 'inst'...)
+    language                TEXT NOT NULL DEFAULT 'unknown'
+                            CHECK (language IN ('es', 'en', 'pt', 'ja', 'instrumental', 'unknown')),
     cover_hash              TEXT REFERENCES cover_artworks(cover_hash) ON DELETE SET NULL,
     macro_genre_slug        TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL,
     is_instrumental         INTEGER NOT NULL DEFAULT 0 CHECK (is_instrumental IN (0, 1)),
@@ -573,6 +575,9 @@ CREATE INDEX IF NOT EXISTS idx_audio_files_xxhash
 
 CREATE INDEX IF NOT EXISTS idx_tracks_macro_genre
     ON tracks (macro_genre_slug);
+
+CREATE INDEX IF NOT EXISTS idx_tracks_language
+    ON tracks (language);
 
 CREATE INDEX IF NOT EXISTS idx_genres_macro_genre
     ON genres (macro_genre_slug);

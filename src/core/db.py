@@ -151,6 +151,7 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
         "tracks": (
             ("cover_hash", "TEXT REFERENCES cover_artworks(cover_hash) ON DELETE SET NULL"),
             ("macro_genre_slug", "TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL"),
+            ("language", "TEXT NOT NULL DEFAULT 'unknown' CHECK (language IN ('es', 'en', 'pt', 'ja', 'instrumental', 'unknown'))"),
         ),
         "genres": (
             ("macro_genre_slug", "TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL"),
