@@ -426,6 +426,310 @@ def classify_macro_genre(
     return "otro"
 
 
+_EXTERNAL_EXACT_TO_DJUTA: dict[str, str] = {
+    "reggaeton": "Reguetón",
+    "regueton": "Reguetón",
+    "urbano latino": "Reguetón",
+    "latin urban": "Reguetón",
+    "perreo": "Reguetón",
+    "dembow": "Reguetón",
+    "neoperreo": "Reguetón",
+    "latin trap": "Reguetón",
+    "trap latino": "Reguetón",
+    "malianteo": "Reguetón",
+    "moombahton": "Reguetón",
+    "musica urbana": "Reguetón",
+    "salsa": "Salsa",
+    "salsa romantica": "Salsa",
+    "salsa dura": "Salsa",
+    "timba": "Salsa",
+    "son cubano": "Salsa",
+    "mambo": "Salsa",
+    "cumbia": "Salsa",
+    "bachata": "Salsa",
+    "merengue": "Salsa",
+    "tropical": "Salsa",
+    "musica tropical": "Salsa",
+    "salsa y tropical": "Salsa",
+    "latin r&b": "Latin R&B",
+    "latin rnb": "Latin R&B",
+    "r&b": "Latin R&B",
+    "rnb": "Latin R&B",
+    "r&b/soul": "Latin R&B",
+    "r&b / soul": "Latin R&B",
+    "contemporary r&b": "Latin R&B",
+    "neo-soul": "Latin R&B",
+    "neo soul": "Latin R&B",
+    "soul": "Latin R&B",
+    "rhythm and blues": "Latin R&B",
+    "alternative r&b": "Latin R&B",
+    "urban contemporary": "Latin R&B",
+    "funk carioca": "Funk Brasileño",
+    "brazilian funk": "Funk Brasileño",
+    "baile funk": "Funk Brasileño",
+    "funk brasileiro": "Funk Brasileño",
+    "funk brasileno": "Funk Brasileño",
+    "funk br": "Funk Brasileño",
+    "brega funk": "Funk Brasileño",
+    "funk mandelao": "Funk Brasileño",
+    "funk ostentacao": "Funk Brasileño",
+    "phonk brasileiro": "Funk Brasileño",
+    "funk paulista": "Funk Brasileño",
+    "anime": "Anime / OST",
+    "soundtrack": "Anime / OST",
+    "ost": "Anime / OST",
+    "j-pop": "Anime / OST",
+    "jpop": "Anime / OST",
+    "j-rock": "Anime / OST",
+    "jrock": "Anime / OST",
+    "anisong": "Anime / OST",
+    "city pop": "Anime / OST",
+    "citypop": "Anime / OST",
+    "original soundtrack": "Anime / OST",
+    "film score": "Anime / OST",
+    "video game": "Anime / OST",
+    "vocaloid": "Anime / OST",
+    "kayokyoku": "Anime / OST",
+    "electronic": "Electrónica",
+    "electronica": "Electrónica",
+    "edm": "Electrónica",
+    "house": "Electrónica",
+    "techno": "Electrónica",
+    "synthpop": "Electrónica",
+    "synth-pop": "Electrónica",
+    "synthwave": "Electrónica",
+    "trance": "Electrónica",
+    "dubstep": "Electrónica",
+    "drum and bass": "Electrónica",
+    "dnb": "Electrónica",
+    "electro": "Electrónica",
+    "dance": "Electrónica",
+    "club": "Electrónica",
+    "deep house": "Electrónica",
+    "tech house": "Electrónica",
+    "eurodance": "Electrónica",
+    "electropop": "Electrónica",
+    "classic": "Clásicos",
+    "classics": "Clásicos",
+    "clasicos": "Clásicos",
+    "oldies": "Clásicos",
+    "bolero": "Clásicos",
+    "balada": "Clásicos",
+    "balada romantica": "Clásicos",
+    "ballad": "Clásicos",
+    "classic rock": "Clásicos",
+    "soft rock": "Clásicos",
+    "retro": "Clásicos",
+    "80s": "Clásicos",
+    "90s": "Clásicos",
+    "70s": "Clásicos",
+    "disco": "Clásicos",
+    "trova": "Clásicos",
+    "pop": "Pop",
+    "latin pop": "Pop",
+    "pop latino": "Pop",
+    "dance pop": "Pop",
+    "indie pop": "Pop",
+    "teen pop": "Pop",
+    "pop rock": "Pop",
+    "pop en espanol": "Pop",
+    "mainstream pop": "Pop",
+}
+
+_EXTERNAL_KEYWORD_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "Funk Brasileño",
+        (
+            "funk carioca",
+            "brazilian funk",
+            "baile funk",
+            "funk brasileiro",
+            "funk brasileno",
+            "funk br",
+            "brega funk",
+            "funk mandelao",
+            "funk ostentacao",
+            "phonk brasileiro",
+            "funk paulista",
+        ),
+    ),
+    (
+        "Reguetón",
+        (
+            "reggaeton",
+            "regueton",
+            "urbano latino",
+            "latin urban",
+            "perreo",
+            "dembow",
+            "neoperreo",
+            "latin trap",
+            "trap latino",
+            "malianteo",
+            "moombahton",
+            "musica urbana",
+        ),
+    ),
+    (
+        "Salsa",
+        (
+            "salsa romantica",
+            "salsa dura",
+            "salsa y tropical",
+            "salsa",
+            "timba",
+            "son cubano",
+            "mambo",
+            "cumbia",
+            "bachata",
+            "merengue",
+            "musica tropical",
+            "tropical",
+        ),
+    ),
+    (
+        "Latin R&B",
+        (
+            "latin r&b",
+            "latin rnb",
+            "contemporary r&b",
+            "alternative r&b",
+            "r&b/soul",
+            "r&b / soul",
+            "rhythm and blues",
+            "urban contemporary",
+            "neo-soul",
+            "neo soul",
+            "r&b",
+            "rnb",
+            "soul",
+        ),
+    ),
+    (
+        "Anime / OST",
+        (
+            "original soundtrack",
+            "anime",
+            "anisong",
+            "soundtrack",
+            "ost",
+            "j-pop",
+            "jpop",
+            "j-rock",
+            "jrock",
+            "city pop",
+            "citypop",
+            "film score",
+            "video game",
+            "vocaloid",
+            "kayokyoku",
+        ),
+    ),
+    (
+        "Electrónica",
+        (
+            "drum and bass",
+            "deep house",
+            "tech house",
+            "synth-pop",
+            "synthpop",
+            "synthwave",
+            "electropop",
+            "electronica",
+            "electronic",
+            "eurodance",
+            "edm",
+            "house",
+            "techno",
+            "trance",
+            "dubstep",
+            "dnb",
+            "electro",
+            "dance",
+            "club",
+        ),
+    ),
+    (
+        "Clásicos",
+        (
+            "balada romantica",
+            "classic rock",
+            "soft rock",
+            "clasicos",
+            "classics",
+            "classic",
+            "oldies",
+            "bolero",
+            "balada",
+            "ballad",
+            "retro",
+            "disco",
+            "trova",
+            "80s",
+            "90s",
+            "70s",
+        ),
+    ),
+    (
+        "Pop",
+        (
+            "latin pop",
+            "pop latino",
+            "pop en espanol",
+            "dance pop",
+            "indie pop",
+            "teen pop",
+            "mainstream pop",
+            "pop rock",
+            "pop",
+        ),
+    ),
+)
+
+_EXTERNAL_VAGUE_TOKENS: frozenset[str] = _DIRTY_GENRE_TOKENS | frozenset(
+    {
+        "latin",
+        "latino",
+        "latina",
+        "spanish",
+        "espanol",
+        "en espanol",
+        "musica",
+        "songs",
+        "song",
+    }
+)
+
+
+def _match_external_tag(norm_tag: str) -> str | None:
+    if not norm_tag or norm_tag in _EXTERNAL_VAGUE_TOKENS:
+        return None
+    direct = _EXTERNAL_EXACT_TO_DJUTA.get(norm_tag)
+    if direct is not None:
+        return direct
+    for canonical_name, keywords in _EXTERNAL_KEYWORD_RULES:
+        for kw in keywords:
+            if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", norm_tag):
+                return canonical_name
+    return None
+
+
+def map_external_tags_to_djuta_genres(raw_tags: Iterable[str] | None) -> list[str]:
+    """Mapea etiquetas externas (MusicBrainz/iTunes, EN/ES) a categorías limpias de DJUTA."""
+    if raw_tags is None:
+        return []
+    mapped: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_tags:
+        for part in split_raw_genres(str(raw or "")):
+            norm = normalize_genre_text(part)
+            matched = _match_external_tag(norm)
+            if matched and matched not in seen:
+                seen.add(matched)
+                mapped.append(matched)
+    return mapped
+
+
 def assign_track_genres(
     con: sqlite3.Connection,
     track_id: int,

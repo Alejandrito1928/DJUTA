@@ -169,6 +169,22 @@ def _upgrade_embedded_synced_lyrics(con: sqlite3.Connection) -> None:
             )
 
 
+def _clear_legacy_otro_macro_genre(con: sqlite3.Connection) -> None:
+    """Limpia 'otro' heredado en pistas sin géneros reales en track_genres."""
+    tables = _existing_tables(con)
+    if "tracks" not in tables or "macro_genre_slug" not in _existing_columns(con, "tracks"):
+        return
+    if "track_genres" in tables:
+        con.execute(
+            """
+            UPDATE tracks
+            SET macro_genre_slug = NULL
+            WHERE macro_genre_slug = 'otro'
+              AND NOT EXISTS (SELECT 1 FROM track_genres tg WHERE tg.track_id = tracks.track_id);
+            """
+        )
+
+
 def init_db(db_path: Path, schema_path: Path | None = None) -> Path:
     """Inicializa o migra de forma idempotente djuta.db sin borrar datos existentes."""
     resolved_schema = (schema_path or default_schema_path()).resolve()
@@ -185,6 +201,7 @@ def init_db(db_path: Path, schema_path: Path | None = None) -> Path:
         con.executescript(ddl_sql)
         con.execute("PRAGMA foreign_keys = ON;")
         _upgrade_embedded_synced_lyrics(con)
+        _clear_legacy_otro_macro_genre(con)
         con.commit()
     finally:
         con.close()

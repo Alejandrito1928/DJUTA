@@ -128,6 +128,14 @@ class FavoriteToggleRequest(BaseModel):
     is_favorite: bool | None = None
 
 
+class AutoTagGenresRequest(BaseModel):
+    """Parámetros para auto-etiquetado bajo demanda vía MusicBrainz + iTunes."""
+
+    track_ids: list[int] | None = None
+    only_untagged: bool | None = None
+    limit: int | None = Field(default=None, ge=1, le=500)
+
+
 class DjPlanRequest(BaseModel):
     """Parámetros para planificar una sesión Auto-DJ armónica."""
 
@@ -528,6 +536,23 @@ def api_cleanup_orphan_records(
     with open_db(cfg.db_path) as con:
         summary = cleanup_orphan_records(con, cfg.media_root, dry_run=req.dry_run)
     return {"status": "ok", **summary}
+
+
+@router.post("/library/auto-tag-genres")
+def api_auto_tag_genres(
+    request: Request,
+    body: AutoTagGenresRequest | None = None,
+) -> dict[str, Any]:
+    """Auto-etiqueta géneros bajo demanda consultando MusicBrainz e iTunes Search."""
+    cfg = _get_config(request)
+    req = body or AutoTagGenresRequest()
+    with open_db(cfg.db_path) as con:
+        return repository.auto_tag_genres(
+            con,
+            track_ids=req.track_ids,
+            only_untagged=req.only_untagged,
+            limit=req.limit,
+        )
 
 
 @router.get("/wrapped")

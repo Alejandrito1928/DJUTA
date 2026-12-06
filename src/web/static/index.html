@@ -122,6 +122,9 @@
         <button type="button" class="settings-action-btn" id="btn-recalc-lufs">Recalcular -18 LUFS</button>
         <button type="button" class="settings-action-btn" id="btn-cleanup-orphans">Limpiar huérfanas</button>
       </div>
+      <button type="button" class="settings-action-btn settings-action-full" id="btn-auto-tag-settings">
+        Auto-etiquetar géneros (MusicBrainz / iTunes)
+      </button>
       <p class="settings-hint" id="maintenance-status">Verifica BD o calcula sonoridad BS.1770-4 en CPU.</p>
     </div>
   </div>
@@ -302,6 +305,12 @@
           </label>
           <span class="drawer-counter" id="library-counter">Mostrando 0 de 0</span>
           <button type="button" class="clear-filters-btn hidden" id="btn-clear-filters">Limpiar filtros</button>
+        </div>
+        <div class="drawer-autotag-row">
+          <button type="button" class="batch-action-btn batch-auto-tag-btn" id="btn-auto-tag-library">
+            Auto-etiquetar géneros
+          </button>
+          <span class="settings-hint hidden" id="auto-tag-status"></span>
         </div>
       </div>
 

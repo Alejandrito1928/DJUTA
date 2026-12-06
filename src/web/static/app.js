@@ -62,6 +62,7 @@
     searchQuery: "",
     selectedTrackIds: new Set(),
     batchSelectedGenreIds: new Set(),
+    autoTagInFlight: false,
     volume: 0.9,
     muted: false,
     listeningModeOverride: "autodj",
@@ -153,6 +154,9 @@
     trackStatsHint: document.getElementById("track-stats-hint"),
     btnRecalcLufs: document.getElementById("btn-recalc-lufs"),
     btnCleanupOrphans: document.getElementById("btn-cleanup-orphans"),
+    btnAutoTagSettings: document.getElementById("btn-auto-tag-settings"),
+    btnAutoTagLibrary: document.getElementById("btn-auto-tag-library"),
+    autoTagStatus: document.getElementById("auto-tag-status"),
     maintenanceStatus: document.getElementById("maintenance-status"),
     btnFullscreen: document.getElementById("btn-fullscreen"),
     currentCover: document.getElementById("current-cover"),
@@ -744,10 +748,12 @@
     const bpmTxt = track.audio_features && track.audio_features.bpm ? `${Math.round(track.audio_features.bpm)} BPM` : "-- BPM";
     const camTxt = track.audio_features && track.audio_features.camelot_code ? track.audio_features.camelot_code : "--";
     el.currentHarmonic.textContent = `${bpmTxt} · ${camTxt}`;
-    const genreBadgeTxt = track.genres && track.genres.length
-      ? track.genres.join(" · ")
-      : (track.macro_genre_name || "Sin género");
-    el.currentMacroBadge.textContent = genreBadgeTxt;
+    const resolvedGenres = Array.isArray(track.genre_items) && track.genre_items.length
+      ? track.genre_items.map((g) => g.genre_name).filter(Boolean)
+      : (Array.isArray(track.genres) ? track.genres.filter(Boolean) : []);
+    const hasGenres = resolvedGenres.length > 0;
+    el.currentMacroBadge.textContent = hasGenres ? resolvedGenres.join(" · ") : "Sin género";
+    el.currentMacroBadge.classList.toggle("is-untagged", !hasGenres);
     updateTrackStatsPolicyUI(track);
 
     if (el.btnFavoriteCurrent) {
@@ -776,7 +782,7 @@
       ? `${af.bitrate_kbps ? af.bitrate_kbps + " kbps · " : ""}${(af.sample_rate_hz / 1000).toFixed(1)} kHz`
       : "—";
     el.techBitrate.textContent = `Audio: ${rateTxt}`;
-    const rawGenres = track.genres && track.genres.length ? track.genres.join(", ") : "Sin género";
+    const rawGenres = resolvedGenres.length ? resolvedGenres.join(", ") : "Sin género";
     el.techGenre.textContent = `Género: ${rawGenres}`;
 
     if (af && af.gain) {
@@ -1572,7 +1578,95 @@
       } else {
         renderDrawerList();
       }
+      if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
+        loadWrappedDashboard();
+      }
     } catch (_) {}
+  }
+
+  async function runAutoTagGenres(origin) {
+    if (state.autoTagInFlight) return;
+    state.autoTagInFlight = true;
+    if (el.btnAutoTagLibrary) el.btnAutoTagLibrary.disabled = true;
+    if (el.btnAutoTagSettings) el.btnAutoTagSettings.disabled = true;
+
+    const selectedIds = origin === "library" ? Array.from(state.selectedTrackIds) : [];
+    const payload = selectedIds.length > 0
+      ? { track_ids: selectedIds, only_untagged: false }
+      : { only_untagged: true };
+
+    const progressMsg = selectedIds.length > 0
+      ? `Consultando géneros (${selectedIds.length} sel.)…`
+      : "Consultando géneros (Sin género)…";
+    if (el.autoTagStatus) {
+      el.autoTagStatus.textContent = progressMsg;
+      el.autoTagStatus.classList.remove("hidden");
+    }
+    if (el.maintenanceStatus) {
+      el.maintenanceStatus.textContent = progressMsg;
+    }
+
+    try {
+      const res = await fetch("/api/library/auto-tag-genres", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const mapById = new Map();
+      for (const ut of data.updated_tracks || []) {
+        mapById.set(ut.track_id, ut);
+      }
+      for (const listItem of state.tracks) {
+        const upd = mapById.get(listItem.track_id);
+        if (upd) {
+          listItem.genres = upd.genres || [];
+          listItem.genre_items = upd.genre_items || [];
+        }
+      }
+      for (const deck of [state.decks.A, state.decks.B]) {
+        if (deck.track && mapById.has(deck.track.track_id)) {
+          const upd = mapById.get(deck.track.track_id);
+          deck.track.genres = upd.genres || [];
+          deck.track.genre_items = upd.genre_items || [];
+        }
+      }
+      const cur = getCurrentTrack();
+      if (cur && mapById.has(cur.track_id)) {
+        renderCurrentTrackUI(cur, false);
+      }
+
+      await Promise.allSettled([loadGenres(), loadLibraryFacets(), refreshCatalog({ append: false })]);
+      if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
+        loadWrappedDashboard();
+      }
+
+      const errSuffix = data.network_errors ? `, ${data.network_errors} errores de red` : "";
+      const summaryTxt = `${data.tagged} etiquetadas, ${data.skipped_no_match} sin coincidencia${errSuffix}`;
+      if (el.autoTagStatus) {
+        el.autoTagStatus.textContent = summaryTxt;
+        el.autoTagStatus.classList.remove("hidden");
+      }
+      if (el.maintenanceStatus) {
+        el.maintenanceStatus.textContent = `Auto-etiquetado: ${summaryTxt}.`;
+      }
+    } catch (_) {
+      const errTxt = "Error al consultar géneros en red.";
+      if (el.autoTagStatus) {
+        el.autoTagStatus.textContent = errTxt;
+        el.autoTagStatus.classList.remove("hidden");
+      }
+      if (el.maintenanceStatus) {
+        el.maintenanceStatus.textContent = errTxt;
+      }
+    } finally {
+      state.autoTagInFlight = false;
+      if (el.btnAutoTagLibrary) el.btnAutoTagLibrary.disabled = false;
+      if (el.btnAutoTagSettings) el.btnAutoTagSettings.disabled = false;
+    }
   }
 
   function syncSelectVisibleCheckbox() {
@@ -2612,6 +2706,12 @@
   }
   if (el.btnBatchRemoveGenres) {
     el.btnBatchRemoveGenres.addEventListener("click", () => applyBatchGenres("remove"));
+  }
+  if (el.btnAutoTagLibrary) {
+    el.btnAutoTagLibrary.addEventListener("click", () => runAutoTagGenres("library"));
+  }
+  if (el.btnAutoTagSettings) {
+    el.btnAutoTagSettings.addEventListener("click", () => runAutoTagGenres("settings"));
   }
 
   el.tabTracks.addEventListener("click", () => {

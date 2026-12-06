@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from src.analytics.audio_analyzer import analyze_pending_tracks, recalculate_lufs_library
+from src.analytics.genre_lookup import auto_tag_tracks_genres
 from src.core.config import load_config
 from src.core.db import check_db, get_connection, init_db
 from src.dj.mix_exporter import export_mix_from_db
@@ -221,6 +222,24 @@ def _build_parser() -> argparse.ArgumentParser:
         "--root",
         default=None,
         help="Ruta base MEDIA_ROOT contra la cual verificar archivos en disco.",
+    )
+
+    p_autotag = sub.add_parser(
+        "auto-tag-genres",
+        parents=[common],
+        help="Auto-etiqueta géneros bajo demanda con MusicBrainz e iTunes Search (opt-in).",
+    )
+    p_autotag.add_argument(
+        "--only-untagged",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Procesar solo pistas Sin género (por defecto activo; usar --no-only-untagged para todas).",
+    )
+    p_autotag.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Máximo de pistas a consultar en esta ejecución.",
     )
 
     sub.add_parser(
@@ -578,6 +597,20 @@ def main(argv: list[str] | None = None) -> int:
                 f"| tracks={summary['tracks_before']}->{summary['tracks_after']} "
                 f"| huerfanos_af={summary['orphan_audio_files_removed']} "
                 f"| huerfanos_tracks={summary['orphan_tracks_removed']}"
+            )
+            return 0
+
+        if args.command == "auto-tag-genres":
+            res_tag = auto_tag_tracks_genres(
+                con,
+                only_untagged=bool(args.only_untagged),
+                limit=args.limit,
+            )
+            print(
+                f"AUTO-TAG OK | procesadas={res_tag['processed']} "
+                f"| etiquetadas={res_tag['tagged']} "
+                f"| sin_coincidencia={res_tag['skipped_no_match']} "
+                f"| errores_red={res_tag['network_errors']}"
             )
             return 0
 

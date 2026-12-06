@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from src.analytics.genre_lookup import auto_tag_tracks_genres
 from src.analytics.genre_normalizer import (
     BASE_GENRES,
     classify_macro_genre,
@@ -338,8 +339,19 @@ def _hydrate_tracks(
                 "exclude_from_stats": bool(int(row["exclude_from_wrapped"])),
                 "is_favorite": bool(liked_at_utc is not None),
                 "liked_at_utc": str(liked_at_utc) if liked_at_utc is not None else None,
-                "macro_genre_slug": row["macro_genre_slug"],
-                "macro_genre_name": row["macro_genre_name"],
+                "macro_genre_slug": (
+                    None
+                    if row["macro_genre_slug"] == "otro"
+                    else row["macro_genre_slug"]
+                ),
+                "macro_genre_name": (
+                    None
+                    if (
+                        row["macro_genre_slug"] == "otro"
+                        or str(row["macro_genre_name"] or "").strip().lower() == "otro"
+                    )
+                    else row["macro_genre_name"]
+                ),
                 "is_study_background": bool(int(row["is_study_background"] or 0)),
                 "genres": [g["genre_name"] for g in track_genre_items],
                 "genre_items": track_genre_items,
@@ -1807,3 +1819,19 @@ def get_wrapped_stats(con: sqlite3.Connection) -> dict[str, Any]:
             for r in camelot_rows
         ],
     }
+
+
+def auto_tag_genres(
+    con: sqlite3.Connection,
+    *,
+    track_ids: list[int] | None = None,
+    only_untagged: bool | None = None,
+    limit: int | None = None,
+) -> dict[str, Any]:
+    """Ejecuta auto-etiquetado bajo demanda con MusicBrainz + fallback iTunes Search."""
+    return auto_tag_tracks_genres(
+        con,
+        track_ids=track_ids,
+        only_untagged=only_untagged,
+        limit=limit,
+    )

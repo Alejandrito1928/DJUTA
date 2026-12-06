@@ -400,6 +400,17 @@ body.is-tab-hidden .river-layer,
   cursor: wait;
 }
 
+.settings-action-full {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.macro-badge.is-untagged {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
+  color: var(--text-muted);
+}
+
 .settings-hint {
   font-size: 0.72rem;
   color: var(--text-muted);
@@ -1375,6 +1386,27 @@ body.is-tab-hidden .river-layer,
   flex: 1;
   background: rgba(127, 29, 29, 0.48);
   border-color: rgba(248, 113, 113, 0.48);
+}
+
+.drawer-autotag-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.batch-auto-tag-btn {
+  background: rgba(122, 31, 43, 0.55);
+  border-color: rgba(212, 106, 126, 0.45);
+}
+
+.batch-auto-tag-btn:hover:not(:disabled) {
+  background: var(--wine-primary);
+}
+
+.batch-auto-tag-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
 }
 
 /* DJUTA Wrapped Local */
