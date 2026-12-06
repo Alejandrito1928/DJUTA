@@ -636,6 +636,39 @@ CREATE INDEX IF NOT EXISTS idx_mix_set_items_set_pos
 CREATE INDEX IF NOT EXISTS idx_mix_sets_updated
     ON mix_sets (updated_at DESC, set_id DESC);
 
+CREATE INDEX IF NOT EXISTS idx_play_events_wrapped_cover
+    ON play_events (
+        listening_mode,
+        played_at_utc,
+        track_id,
+        ms_played,
+        is_skipped,
+        reason_end,
+        wrapped_override,
+        playlist_id,
+        local_tz_offset_min
+    );
+
+CREATE INDEX IF NOT EXISTS idx_play_events_wrapped_track
+    ON play_events (
+        track_id,
+        listening_mode,
+        wrapped_override,
+        ms_played,
+        is_skipped,
+        reason_end,
+        playlist_id
+    );
+
+CREATE INDEX IF NOT EXISTS idx_artists_exclude_wrapped
+    ON artists (exclude_from_wrapped);
+
+CREATE INDEX IF NOT EXISTS idx_tracks_exclude_wrapped
+    ON tracks (exclude_from_wrapped, media_kind);
+
+CREATE INDEX IF NOT EXISTS idx_audio_files_available_album
+    ON audio_files (is_available, album_id, track_id);
+
 -- ============================================================================
 -- 11. VISTAS SQL DETERMINISTAS (WRAPPED + MÉTRICAS ESTILO MATCHY + VOCAL)
 -- ============================================================================

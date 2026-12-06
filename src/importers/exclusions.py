@@ -160,6 +160,20 @@ def set_artist_excluded(
     return int(cur.rowcount)
 
 
+def set_artist_excluded_by_id(
+    con: sqlite3.Connection,
+    artist_id: int,
+    excluded: bool = True,
+) -> int:
+    """Marca o desmarca un artista por artist_id como excluido del Wrapped oficial."""
+    flag = 1 if excluded else 0
+    cur = con.execute(
+        "UPDATE artists SET exclude_from_wrapped = ? WHERE artist_id = ?;",
+        (flag, int(artist_id)),
+    )
+    return int(cur.rowcount)
+
+
 def set_track_excluded(
     con: sqlite3.Connection,
     track_id: int,

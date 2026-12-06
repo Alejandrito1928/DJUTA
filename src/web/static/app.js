@@ -2275,12 +2275,33 @@
 
   async function loadHomeWrappedArtists() {
     try {
-      const res = await fetch("/api/wrapped", { cache: "no-store" });
+      const res = await fetch("/api/wrapped?scope=local", { cache: "no-store" });
       if (!res.ok) return;
       const data = await res.json();
       state.homeTopArtists = Array.isArray(data.top_artists) ? data.top_artists : [];
       renderHomeDashboard();
     } catch (_) {}
+  }
+
+  function resolveAlbumCoverUrl(alb) {
+    if (!alb) return null;
+    if (alb.cover_url) return alb.cover_url;
+    if (alb.palette && alb.palette.url) return alb.palette.url;
+    const pool = state.libAllTracksCache.length ? state.libAllTracksCache : state.tracks;
+    const targetId = alb.album_id != null ? Number(alb.album_id) : null;
+    const targetTitle = String(alb.album_title || "").trim().toLowerCase();
+    for (const t of pool) {
+      if (!t) continue;
+      const url = t.cover_url || (t.palette && t.palette.url) || null;
+      if (!url) continue;
+      if (targetId !== null && t.album_id != null && Number(t.album_id) === targetId) {
+        return url;
+      }
+      if (targetTitle && String(t.album_title || "").trim().toLowerCase() === targetTitle) {
+        return url;
+      }
+    }
+    return null;
   }
 
   function renderLibrarySidebar() {
@@ -2311,8 +2332,9 @@
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `lib-sidebar-item ${isAct ? "active" : ""}`;
-        const thumb = alb.palette?.url
-          ? `<img class="lib-sidebar-thumb" src="${alb.palette.url}" alt="" loading="lazy" />`
+        const albCoverUrl = resolveAlbumCoverUrl(alb);
+        const thumb = albCoverUrl
+          ? `<img class="lib-sidebar-thumb" src="${albCoverUrl}" alt="" loading="lazy" />`
           : `<div class="lib-sidebar-thumb">💿</div>`;
         btn.innerHTML = `
           ${thumb}
@@ -2445,7 +2467,7 @@
             name: a.artist_name,
             count: Number(a.track_count || (meta ? meta.count : 0)),
             playCount: Number(a.play_count || 0),
-            coverUrl: meta ? meta.coverUrl : null,
+            coverUrl: a.cover_url || (meta ? meta.coverUrl : null),
           };
         });
       } else {
@@ -2504,8 +2526,9 @@
           card.className = "home-album-card";
           card.setAttribute("role", "button");
           card.setAttribute("tabindex", "0");
-          const coverHtml = alb.palette?.url
-            ? `<img class="home-album-cover" src="${alb.palette.url}" alt="" loading="lazy" />`
+          const albCoverUrl = resolveAlbumCoverUrl(alb);
+          const coverHtml = albCoverUrl
+            ? `<img class="home-album-cover" src="${albCoverUrl}" alt="" loading="lazy" />`
             : `<div class="home-album-fallback">💿</div>`;
           card.innerHTML = `
             <div class="home-album-cover-wrap">
@@ -2676,7 +2699,7 @@
         id: alb.album_id,
         title: alb.album_title,
         sub: `${alb.primary_artist}${alb.release_year ? " · " + alb.release_year : ""} · ${items.length} pista${items.length === 1 ? "" : "s"}`,
-        coverUrl: (alb.palette && alb.palette.url) || (items[0] && items[0].palette && items[0].palette.url) || null,
+        coverUrl: resolveAlbumCoverUrl(alb) || (items[0] && (items[0].cover_url || (items[0].palette && items[0].palette.url))) || null,
         fallbackIcon: "💿",
         setId: null,
       };
@@ -2967,8 +2990,9 @@
         const row = document.createElement("button");
         row.type = "button";
         row.className = "lib-row";
-        const thumbHtml = alb.palette?.url
-          ? `<img class="lib-thumb" src="${alb.palette.url}" alt="" loading="lazy" />`
+        const albCoverUrl = resolveAlbumCoverUrl(alb);
+        const thumbHtml = albCoverUrl
+          ? `<img class="lib-thumb" src="${albCoverUrl}" alt="" loading="lazy" />`
           : `<div class="lib-thumb">💿</div>`;
         row.innerHTML = `
           ${thumbHtml}

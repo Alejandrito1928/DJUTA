@@ -151,6 +151,14 @@ class BatchTrackLanguageRequest(BaseModel):
     language: Literal["es", "en", "pt", "ja", "instrumental", "unknown"]
 
 
+class WrappedExclusionRequest(BaseModel):
+    """Payload para excluir o restaurar un artista o pista en Wrapped."""
+
+    type: str
+    id: int
+    excluded: bool = True
+
+
 class DjPlanRequest(BaseModel):
     """Parámetros para planificar una sesión Auto-DJ armónica."""
 
@@ -499,6 +507,7 @@ def api_update_track_stats_policy(
 
 
 @router.get("/albums")
+@router.get("/library/albums")
 def api_list_albums(
     request: Request,
     q: str | None = Query(default=None, max_length=200),
@@ -672,11 +681,69 @@ def api_batch_update_language(
 
 
 @router.get("/wrapped")
-def api_get_wrapped(request: Request) -> dict[str, Any]:
-    """Devuelve estadísticas locales reales de DJUTA Wrapped."""
+def api_get_wrapped(
+    request: Request,
+    year: str = Query(default="all", max_length=16),
+    scope: str = Query(default="all", max_length=16),
+) -> dict[str, Any]:
+    """Devuelve estadísticas completas de DJUTA Wrapped filtrables por año y alcance."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            return repository.get_wrapped_stats(con, year=year, scope=scope)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/wrapped/exclusions")
+def api_list_wrapped_exclusions(request: Request) -> dict[str, Any]:
+    """Lista artistas y pistas excluidas de Wrapped junto con sus reproducciones omitidas."""
     cfg = _get_config(request)
     with open_db(cfg.db_path) as con:
-        return repository.get_wrapped_stats(con)
+        return repository.list_wrapped_exclusions(con)
+
+
+@router.post("/wrapped/exclusions")
+def api_create_wrapped_exclusion(
+    body: WrappedExclusionRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Excluye o restaura un artista o pista del Wrapped de forma reversible."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            return repository.set_wrapped_exclusion(
+                con,
+                item_type=body.type,
+                item_id=body.id,
+                excluded=body.excluded,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.delete("/wrapped/exclusions/{item_type}/{item_id}")
+def api_delete_wrapped_exclusion(
+    item_type: str,
+    item_id: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Restaura un artista o pista excluida para que vuelva a contar en Wrapped."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            return repository.set_wrapped_exclusion(
+                con,
+                item_type=item_type,
+                item_id=item_id,
+                excluded=False,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.api_route("/audio/by-path", methods=["GET", "HEAD"])
