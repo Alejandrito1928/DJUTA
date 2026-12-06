@@ -121,6 +121,11 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
                 crossfade_sec           REAL NOT NULL DEFAULT 8.0 CHECK (crossfade_sec >= 0.0 AND crossfade_sec <= 60.0),
                 curve_type              TEXT NOT NULL DEFAULT 'equal_power'
                                         CHECK (curve_type IN ('equal_power', 'linear', 'fast_cut')),
+                overlap_bars            INTEGER NOT NULL DEFAULT 4 CHECK (overlap_bars IN (0, 2, 4, 8)),
+                transition_preset       TEXT NOT NULL DEFAULT 'equal_power'
+                                        CHECK (transition_preset IN ('late_vocal_cut', 'equal_power', 'drop_swap', 'smooth_in', 'custom')),
+                deck_a_curve_json       TEXT,
+                deck_b_curve_json       TEXT,
                 bass_swap               INTEGER NOT NULL DEFAULT 0 CHECK (bass_swap IN (0, 1)),
                 bpm_sync                INTEGER NOT NULL DEFAULT 0 CHECK (bpm_sync IN (0, 1)),
                 compatibility_score     REAL CHECK (compatibility_score IS NULL OR (compatibility_score >= 0.0 AND compatibility_score <= 100.0)),
@@ -158,6 +163,12 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
             ("lrc_rel_posix_path", "TEXT"),
             ("file_mtime_ns", "INTEGER"),
             ("is_available", "INTEGER NOT NULL DEFAULT 1 CHECK (is_available IN (0, 1))"),
+        ),
+        "mix_transitions": (
+            ("overlap_bars", "INTEGER NOT NULL DEFAULT 4 CHECK (overlap_bars IN (0, 2, 4, 8))"),
+            ("transition_preset", "TEXT NOT NULL DEFAULT 'equal_power' CHECK (transition_preset IN ('late_vocal_cut', 'equal_power', 'drop_swap', 'smooth_in', 'custom'))"),
+            ("deck_a_curve_json", "TEXT"),
+            ("deck_b_curve_json", "TEXT"),
         ),
     }
 

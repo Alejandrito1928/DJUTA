@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import copy
+import json
 import math
 import re
 import subprocess
@@ -13,6 +15,11 @@ import numpy as np
 import soundfile as sf
 
 DEFAULT_WAVEFORM_BINS = 240
+DEFAULT_BARS_FALLBACK_SEC = 8.0
+VALID_OVERLAP_BARS: frozenset[int] = frozenset({0, 2, 4, 8})
+VALID_TRANSITION_PRESETS: frozenset[str] = frozenset(
+    {"late_vocal_cut", "equal_power", "drop_swap", "smooth_in", "custom"}
+)
 BPM_HALF_DOUBLE_TOLERANCE = 0.08
 SYNC_RATE_MIN = 0.88
 SYNC_RATE_MAX = 1.12
@@ -475,3 +482,118 @@ def compute_waveform_peaks(
         pass
 
     return fallback_waveform_peaks(safe_bins), True
+
+
+_CURVE_PRESETS_DATA: dict[str, dict[str, Any]] = {
+    "late_vocal_cut": {
+        "label": "Corte tardío de voz",
+        "description": "Mantiene Deck A al 100% durante el primer 70% mientras Deck B entra por detrás, y corta la voz al final.",
+        "curve_type": "equal_power",
+        "deck_a": [[0.0, 1.0], [0.7, 1.0], [0.85, 0.55], [1.0, 0.0]],
+        "deck_b": [[0.0, 0.0], [0.25, 0.55], [0.65, 0.85], [1.0, 1.0]],
+    },
+    "equal_power": {
+        "label": "Mezcla suave",
+        "description": "Cruce simétrico equilibrado de potencia constante entre Deck A y Deck B.",
+        "curve_type": "equal_power",
+        "deck_a": [[0.0, 1.0], [0.33, 0.87], [0.67, 0.5], [1.0, 0.0]],
+        "deck_b": [[0.0, 0.0], [0.33, 0.5], [0.67, 0.87], [1.0, 1.0]],
+    },
+    "drop_swap": {
+        "label": "Corte rápido / Drop",
+        "description": "Aguanta Deck A hasta pasado el punto medio y realiza un intercambio directo hacia Deck B.",
+        "curve_type": "fast_cut",
+        "deck_a": [[0.0, 1.0], [0.55, 1.0], [0.68, 0.15], [1.0, 0.0]],
+        "deck_b": [[0.0, 0.0], [0.5, 0.25], [0.65, 1.0], [1.0, 1.0]],
+    },
+    "smooth_in": {
+        "label": "Entrada progresiva B",
+        "description": "Deck B sube gradualmente desde el inicio mientras Deck A aguanta y cae en el tramo final.",
+        "curve_type": "linear",
+        "deck_a": [[0.0, 1.0], [0.55, 0.92], [0.82, 0.45], [1.0, 0.0]],
+        "deck_b": [[0.0, 0.0], [0.35, 0.45], [0.75, 0.9], [1.0, 1.0]],
+    },
+}
+
+
+def bars_to_seconds(
+    bpm: float | None,
+    bars: int = 4,
+    *,
+    fallback_sec: float = DEFAULT_BARS_FALLBACK_SEC,
+) -> float:
+    """Calcula la duración en segundos de N compases 4/4 con fallback seguro si no hay BPM válido."""
+    if isinstance(bars, bool) or not isinstance(bars, int) or bars <= 0:
+        return round(float(fallback_sec), 2)
+    if bpm is None or isinstance(bpm, bool):
+        return round(float(fallback_sec), 2)
+    try:
+        bpm_val = float(bpm)
+    except (TypeError, ValueError):
+        return round(float(fallback_sec), 2)
+    if not math.isfinite(bpm_val) or bpm_val <= 0.0:
+        return round(float(fallback_sec), 2)
+    raw = (60.0 / bpm_val) * 4.0 * int(bars)
+    return round(max(0.5, min(60.0, raw)), 2)
+
+
+def get_transition_curve_presets() -> dict[str, dict[str, Any]]:
+    """Devuelve copias limpias de los presets de curvas normalizadas (0.0..1.0)."""
+    return copy.deepcopy(_CURVE_PRESETS_DATA)
+
+
+def sanitize_transition_curve(raw_curve: Any) -> list[list[float]] | None:
+    """Valida y normaliza una curva de nodos [[t, gain], ...] en rango 0.0..1.0."""
+    if raw_curve is None:
+        return None
+    data = raw_curve
+    if isinstance(raw_curve, str):
+        stripped = raw_curve.strip()
+        if not stripped:
+            return None
+        try:
+            data = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise ValueError("Curva JSON inválida.") from exc
+
+    if not isinstance(data, (list, tuple)) or len(data) < 2 or len(data) > 32:
+        raise ValueError("La curva debe contener entre 2 y 32 nodos [t, gain].")
+
+    cleaned: list[list[float]] = []
+    for item in data:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise ValueError("Cada nodo de curva debe ser un par [t, gain].")
+        raw_t, raw_g = item[0], item[1]
+        if isinstance(raw_t, bool) or isinstance(raw_g, bool):
+            raise ValueError("Los valores de nodo no pueden ser booleanos.")
+        try:
+            t_val = float(raw_t)
+            g_val = float(raw_g)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Los valores [t, gain] deben ser numéricos.") from exc
+        if not (math.isfinite(t_val) and math.isfinite(g_val)):
+            raise ValueError("Los valores [t, gain] deben ser finitos.")
+        t_clamped = round(max(0.0, min(1.0, t_val)), 4)
+        g_clamped = round(max(0.0, min(1.0, g_val)), 4)
+        cleaned.append([t_clamped, g_clamped])
+
+    cleaned.sort(key=lambda pt: pt[0])
+    return cleaned
+
+
+def serialize_transition_curve(raw_curve: Any) -> str | None:
+    """Valida y serializa una curva de transición a JSON compacto."""
+    pts = sanitize_transition_curve(raw_curve)
+    if pts is None:
+        return None
+    return json.dumps(pts, separators=(",", ":"))
+
+
+def parse_transition_curve(raw_json: str | None) -> list[list[float]] | None:
+    """Parsea de forma segura una curva guardada en SQLite."""
+    if not raw_json:
+        return None
+    try:
+        return sanitize_transition_curve(raw_json)
+    except ValueError:
+        return None

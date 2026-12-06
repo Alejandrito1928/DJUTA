@@ -13,9 +13,11 @@ from pydantic import BaseModel, Field
 
 from src.analytics.audio_analyzer import recalculate_lufs_library
 from src.analytics.mix_engine import (
+    DEFAULT_BARS_FALLBACK_SEC,
     DEFAULT_WAVEFORM_BINS,
     compute_waveform_peaks,
     fallback_waveform_peaks,
+    get_transition_curve_presets,
 )
 from src.core.config import DjutaConfig
 from src.core.db import open_db
@@ -174,6 +176,10 @@ class MixTransitionCreate(BaseModel):
     in_point_sec: float = Field(default=0.0, ge=0.0)
     crossfade_sec: float = Field(default=8.0, ge=0.0, le=60.0)
     curve_type: Literal["equal_power", "linear", "fast_cut"] = "equal_power"
+    overlap_bars: Literal[0, 2, 4, 8] = 4
+    transition_preset: Literal["late_vocal_cut", "equal_power", "drop_swap", "smooth_in", "custom"] = "equal_power"
+    deck_a_curve_json: str | list[list[float]] | None = None
+    deck_b_curve_json: str | list[list[float]] | None = None
     bass_swap: bool = False
     bpm_sync: bool = False
     compatibility_score: float | None = Field(default=None, ge=0.0, le=100.0)
@@ -1056,6 +1062,17 @@ def api_mix_waveform(
     }
 
 
+@router.get("/mix/presets")
+def api_mix_presets() -> dict[str, Any]:
+    """Devuelve los presets de curvas de transición normalizadas y configuración de compases."""
+    return {
+        "presets": get_transition_curve_presets(),
+        "default_preset": "equal_power",
+        "valid_bars": [2, 4, 8],
+        "fallback_sec": DEFAULT_BARS_FALLBACK_SEC,
+    }
+
+
 @router.get("/mix/transitions")
 def api_list_mix_transitions(
     request: Request,
@@ -1093,6 +1110,8 @@ def api_create_mix_transition(
             )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse(content=created, status_code=201)
 
 

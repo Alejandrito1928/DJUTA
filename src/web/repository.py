@@ -21,7 +21,11 @@ from src.analytics.genre_normalizer import (
 )
 from src.analytics.mix_engine import (
     DEFAULT_WAVEFORM_BINS,
+    VALID_OVERLAP_BARS,
+    VALID_TRANSITION_PRESETS,
     evaluate_track_compatibility,
+    parse_transition_curve,
+    serialize_transition_curve,
 )
 from src.importers.catalog_resolver import (
     compute_event_dedup_signature,
@@ -2067,6 +2071,15 @@ def _format_mix_transition_row(
 ) -> dict[str, Any]:
     from_id = int(row["from_track_id"])
     to_id = int(row["to_track_id"])
+    row_keys = set(row.keys())
+    overlap_bars = int(row["overlap_bars"]) if "overlap_bars" in row_keys and row["overlap_bars"] is not None else 4
+    transition_preset = (
+        str(row["transition_preset"])
+        if "transition_preset" in row_keys and row["transition_preset"]
+        else "equal_power"
+    )
+    deck_a_json = row["deck_a_curve_json"] if "deck_a_curve_json" in row_keys else None
+    deck_b_json = row["deck_b_curve_json"] if "deck_b_curve_json" in row_keys else None
     return {
         "id": int(row["id"]),
         "from_track_id": from_id,
@@ -2075,6 +2088,12 @@ def _format_mix_transition_row(
         "in_point_sec": float(row["in_point_sec"]),
         "crossfade_sec": float(row["crossfade_sec"]),
         "curve_type": str(row["curve_type"]),
+        "overlap_bars": overlap_bars,
+        "transition_preset": transition_preset,
+        "deck_a_curve_json": deck_a_json,
+        "deck_b_curve_json": deck_b_json,
+        "deck_a_curve": parse_transition_curve(deck_a_json),
+        "deck_b_curve": parse_transition_curve(deck_b_json),
         "bass_swap": bool(int(row["bass_swap"])),
         "bpm_sync": bool(int(row["bpm_sync"])),
         "compatibility_score": float(row["compatibility_score"]) if row["compatibility_score"] is not None else None,
@@ -2099,7 +2118,8 @@ def list_mix_transitions(
         """
         SELECT
             id, from_track_id, to_track_id, out_point_sec, in_point_sec,
-            crossfade_sec, curve_type, bass_swap, bpm_sync,
+            crossfade_sec, curve_type, overlap_bars, transition_preset,
+            deck_a_curve_json, deck_b_curve_json, bass_swap, bpm_sync,
             compatibility_score, notes, created_at, updated_at
         FROM mix_transitions
         ORDER BY updated_at DESC, id DESC
@@ -2150,6 +2170,19 @@ def create_mix_transition(
     if to_track is None:
         raise LookupError(f"Pista destino no encontrada: track_id={to_id}")
 
+    raw_bars = payload.get("overlap_bars")
+    overlap_bars = 4 if raw_bars is None else int(raw_bars)
+    if isinstance(raw_bars, bool) or overlap_bars not in VALID_OVERLAP_BARS:
+        raise ValueError(f"overlap_bars inválido: {raw_bars}. Valores permitidos: 0, 2, 4, 8.")
+
+    raw_preset = payload.get("transition_preset")
+    transition_preset = "equal_power" if raw_preset is None else str(raw_preset).strip()
+    if transition_preset not in VALID_TRANSITION_PRESETS:
+        raise ValueError(f"transition_preset inválido: {transition_preset}.")
+
+    deck_a_curve_json = serialize_transition_curve(payload.get("deck_a_curve_json"))
+    deck_b_curve_json = serialize_transition_curve(payload.get("deck_b_curve_json"))
+
     compat_score = payload.get("compatibility_score")
     if compat_score is None:
         compat_score = evaluate_track_compatibility(from_track, to_track).score
@@ -2165,10 +2198,11 @@ def create_mix_transition(
             """
             INSERT INTO mix_transitions (
                 from_track_id, to_track_id, out_point_sec, in_point_sec,
-                crossfade_sec, curve_type, bass_swap, bpm_sync,
+                crossfade_sec, curve_type, overlap_bars, transition_preset,
+                deck_a_curve_json, deck_b_curve_json, bass_swap, bpm_sync,
                 compatibility_score, notes, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 from_id,
@@ -2177,6 +2211,10 @@ def create_mix_transition(
                 max(0.0, float(payload.get("in_point_sec", 0.0))),
                 max(0.0, min(60.0, float(payload.get("crossfade_sec", 8.0)))),
                 str(payload.get("curve_type", "equal_power")),
+                overlap_bars,
+                transition_preset,
+                deck_a_curve_json,
+                deck_b_curve_json,
                 1 if payload.get("bass_swap") else 0,
                 1 if payload.get("bpm_sync") else 0,
                 compat_score,
@@ -2191,7 +2229,8 @@ def create_mix_transition(
         """
         SELECT
             id, from_track_id, to_track_id, out_point_sec, in_point_sec,
-            crossfade_sec, curve_type, bass_swap, bpm_sync,
+            crossfade_sec, curve_type, overlap_bars, transition_preset,
+            deck_a_curve_json, deck_b_curve_json, bass_swap, bpm_sync,
             compatibility_score, notes, created_at, updated_at
         FROM mix_transitions
         WHERE id = ?

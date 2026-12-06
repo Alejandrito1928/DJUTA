@@ -156,8 +156,7 @@ class TestPhase5AMixStudio(unittest.TestCase):
                     str(r[1])
                     for r in con.execute("PRAGMA table_info(mix_transitions);").fetchall()
                 }
-                self.assertEqual(
-                    mix_cols,
+                self.assertTrue(
                     {
                         "id",
                         "from_track_id",
@@ -172,7 +171,7 @@ class TestPhase5AMixStudio(unittest.TestCase):
                         "notes",
                         "created_at",
                         "updated_at",
-                    },
+                    }.issubset(mix_cols)
                 )
                 wf_cols = {
                     str(r[1])

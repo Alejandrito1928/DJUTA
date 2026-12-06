@@ -5,7 +5,35 @@
   const SYNC_RATE_MIN = 0.88;
   const SYNC_RATE_MAX = 1.12;
   const BPM_HALF_DOUBLE_TOLERANCE = 0.08;
-  const PREVIEW_LEAD_SEC = 4.0;
+  const PREVIEW_LEAD_SEC = 3.0;
+  const PREVIEW_POST_SEC = 3.0;
+
+  const FALLBACK_PRESETS = {
+    late_vocal_cut: {
+      label: "Corte tardío de voz",
+      curve_type: "equal_power",
+      deck_a: [[0.0, 1.0], [0.7, 1.0], [0.85, 0.55], [1.0, 0.0]],
+      deck_b: [[0.0, 0.0], [0.25, 0.55], [0.65, 0.85], [1.0, 1.0]],
+    },
+    equal_power: {
+      label: "Mezcla suave",
+      curve_type: "equal_power",
+      deck_a: [[0.0, 1.0], [0.33, 0.87], [0.67, 0.5], [1.0, 0.0]],
+      deck_b: [[0.0, 0.0], [0.33, 0.5], [0.67, 0.87], [1.0, 1.0]],
+    },
+    drop_swap: {
+      label: "Corte rápido / Drop",
+      curve_type: "fast_cut",
+      deck_a: [[0.0, 1.0], [0.55, 1.0], [0.68, 0.15], [1.0, 0.0]],
+      deck_b: [[0.0, 0.0], [0.5, 0.25], [0.65, 1.0], [1.0, 1.0]],
+    },
+    smooth_in: {
+      label: "Entrada progresiva B",
+      curve_type: "linear",
+      deck_a: [[0.0, 1.0], [0.55, 0.92], [0.82, 0.45], [1.0, 0.0]],
+      deck_b: [[0.0, 0.0], [0.35, 0.45], [0.75, 0.9], [1.0, 1.0]],
+    },
+  };
 
   const mixAudioA = document.getElementById("mix-audio-a");
   const mixAudioB = document.getElementById("mix-audio-b");
@@ -57,6 +85,7 @@
     compatReason: document.getElementById("mix-compat-reason"),
     crossfader: document.getElementById("mix-crossfader"),
     crossfaderVal: document.getElementById("mix-crossfader-val"),
+    monitorBadge: document.getElementById("mix-monitor-badge"),
     curveSelect: document.getElementById("mix-curve-select"),
     durationSelect: document.getElementById("mix-duration-select"),
     eqALow: document.getElementById("mix-eq-a-low"),
@@ -77,6 +106,26 @@
     btnPreview: document.getElementById("mix-btn-preview"),
     notesInput: document.getElementById("mix-notes-input"),
     btnSave: document.getElementById("mix-btn-save"),
+
+    // Editor Visual (Fase 5B)
+    visualPanel: document.getElementById("mix-visual-panel"),
+    visualCanvas: document.getElementById("mix-visual-canvas"),
+    visualSummary: document.getElementById("mix-visual-summary"),
+    barsGroup: document.getElementById("mix-bars-group"),
+    barsDuration: document.getElementById("mix-bars-duration"),
+    presetsGroup: document.getElementById("mix-presets-group"),
+    presetCustomBadge: document.getElementById("mix-preset-custom-badge"),
+    visualOutReadout: document.getElementById("mix-visual-out-readout"),
+    visualInReadout: document.getElementById("mix-visual-in-readout"),
+    visualPreviewBtn: document.getElementById("mix-visual-preview-btn"),
+    nudgeABeatMinus: document.getElementById("mix-nudge-a-beat-minus"),
+    nudgeAHalfMinus: document.getElementById("mix-nudge-a-half-minus"),
+    nudgeAHalfPlus: document.getElementById("mix-nudge-a-half-plus"),
+    nudgeABeatPlus: document.getElementById("mix-nudge-a-beat-plus"),
+    nudgeBBeatMinus: document.getElementById("mix-nudge-b-beat-minus"),
+    nudgeBHalfMinus: document.getElementById("mix-nudge-b-half-minus"),
+    nudgeBHalfPlus: document.getElementById("mix-nudge-b-half-plus"),
+    nudgeBBeatPlus: document.getElementById("mix-nudge-b-beat-plus"),
 
     // Bottom panel
     tabCatalog: document.getElementById("mix-tab-catalog"),
@@ -106,8 +155,16 @@
     waveformCache: new Map(),
     transitions: [],
     crossfaderPos: 0.0,
+    monitorMode: "idle", // idle | solo_A | solo_B | crossfader | curves
     curveType: "equal_power",
     crossfadeSec: 8,
+    overlapBars: 4,
+    transitionPreset: "equal_power",
+    presetsLoaded: false,
+    presets: FALLBACK_PRESETS,
+    deckACurve: FALLBACK_PRESETS.equal_power.deck_a.map((p) => [...p]),
+    deckBCurve: FALLBACK_PRESETS.equal_power.deck_b.map((p) => [...p]),
+    visualEditor: null,
     bassSwap: false,
     bpmSync: false,
     deckBRate: 1.0,
@@ -122,6 +179,7 @@
       phase: "idle",
       rafId: null,
       fadeStartPerf: 0,
+      postStartPerf: 0,
       bStarted: false,
       leadStartSec: 0,
       outSec: 0,
@@ -290,23 +348,64 @@
     }
   }
 
-  function applyMixerParams(immediate = false) {
-    const x = clamp(mixState.crossfaderPos, 0, 1);
-    const { gainA, gainB } = computeCrossfadeGains(x, mixState.curveType);
+  function getVisualApi() {
+    return window.DjutaVisualTransitionEditor || null;
+  }
 
-    let bassOffsetA = 0;
-    let bassOffsetB = 0;
-    if (mixState.bassSwap) {
-      const cutA = clamp((x - 0.15) / 0.55, 0, 1);
-      const liftB = clamp((x - 0.30) / 0.55, 0, 1);
-      bassOffsetA = -18.0 * cutA;
-      bassOffsetB = -18.0 * (1.0 - liftB);
+  function cloneCurvePoints(curve) {
+    const api = getVisualApi();
+    if (api && typeof api.cloneCurve === "function") {
+      return api.cloneCurve(curve);
     }
-
-    if (el.crossfaderVal) {
-      el.crossfaderVal.textContent = `${Math.round((1 - x) * 100)}% A · ${Math.round(x * 100)}% B`;
+    if (!Array.isArray(curve) || curve.length < 2) {
+      return [[0.0, 1.0], [0.33, 0.87], [0.67, 0.5], [1.0, 0.0]];
     }
+    return curve.map((pt) => [clamp(Number(pt[0]) || 0, 0, 1), clamp(Number(pt[1]) || 0, 0, 1)]);
+  }
 
+  function evaluateCurveGain(curve, t) {
+    const api = getVisualApi();
+    if (api && typeof api.evaluateCurveGain === "function") {
+      return api.evaluateCurveGain(curve, t);
+    }
+    return 1.0;
+  }
+
+  function computeBarsDurationSec(bpm, bars) {
+    const api = getVisualApi();
+    if (api && typeof api.barsToSeconds === "function") {
+      return api.barsToSeconds(bpm, bars);
+    }
+    const b = Number(bars);
+    const tempo = Number(bpm);
+    if (!Number.isFinite(b) || b <= 0 || !Number.isFinite(tempo) || tempo <= 0) return 8.0;
+    return Number(clamp((60.0 / tempo) * 4.0 * b, 0.5, 60.0).toFixed(2));
+  }
+
+  function updateMonitorIndicator(overrideText = null) {
+    if (!el.monitorBadge) return;
+    el.monitorBadge.classList.remove("is-solo-a", "is-solo-b", "is-curves");
+    if (overrideText) {
+      el.monitorBadge.textContent = overrideText;
+      return;
+    }
+    if (mixState.monitorMode === "solo_A") {
+      el.monitorBadge.classList.add("is-solo-a");
+      el.monitorBadge.textContent = "Escuchando Deck A";
+    } else if (mixState.monitorMode === "solo_B") {
+      el.monitorBadge.classList.add("is-solo-b");
+      el.monitorBadge.textContent = "Escuchando Deck B";
+    } else if (mixState.monitorMode === "curves") {
+      el.monitorBadge.classList.add("is-curves");
+      el.monitorBadge.textContent = "Curvas visuales (A → B)";
+    } else if (mixState.monitorMode === "crossfader") {
+      el.monitorBadge.textContent = "Mezcla manual";
+    } else {
+      el.monitorBadge.textContent = "En espera";
+    }
+  }
+
+  function applyAudioGraphGains(gainA, gainB, bassOffsetA, bassOffsetB, immediate = false) {
     const baseVol = window.DJUTA_PLAYER && typeof window.DJUTA_PLAYER.getVolume === "function"
       ? window.DJUTA_PLAYER.getVolume()
       : 0.9;
@@ -349,6 +448,60 @@
 
     mixState.decks.A.audio.volume = clamp(baseVol * gainA, 0, 1);
     mixState.decks.B.audio.volume = clamp(baseVol * gainB, 0, 1);
+  }
+
+  function applyMixerParams(immediate = false) {
+    let x = clamp(mixState.crossfaderPos, 0, 1);
+    let gainA;
+    let gainB;
+    let bassOffsetA = 0;
+    let bassOffsetB = 0;
+
+    if (mixState.monitorMode === "solo_A") {
+      x = 0.0;
+      gainA = 1.0;
+      gainB = 0.0;
+    } else if (mixState.monitorMode === "solo_B") {
+      x = 1.0;
+      gainA = 0.0;
+      gainB = 1.0;
+    } else {
+      ({ gainA, gainB } = computeCrossfadeGains(x, mixState.curveType));
+      if (mixState.bassSwap) {
+        const cutA = clamp((x - 0.15) / 0.55, 0, 1);
+        const liftB = clamp((x - 0.30) / 0.55, 0, 1);
+        bassOffsetA = -18.0 * cutA;
+        bassOffsetB = -18.0 * (1.0 - liftB);
+      }
+    }
+
+    if (el.crossfaderVal) {
+      el.crossfaderVal.textContent = `${Math.round((1 - x) * 100)}% A · ${Math.round(x * 100)}% B`;
+    }
+    updateMonitorIndicator();
+    applyAudioGraphGains(gainA, gainB, bassOffsetA, bassOffsetB, immediate);
+  }
+
+  function applyCurveMixerGains(gainA, gainB, progressT, immediate = false) {
+    const safeA = clamp(Number(gainA) || 0, 0, 1);
+    const safeB = clamp(Number(gainB) || 0, 0, 1);
+    const t = clamp(Number(progressT) || 0, 0, 1);
+
+    let bassOffsetA = 0;
+    let bassOffsetB = 0;
+    if (mixState.bassSwap) {
+      const cutA = clamp((t - 0.15) / 0.55, 0, 1);
+      const liftB = clamp((t - 0.30) / 0.55, 0, 1);
+      bassOffsetA = -18.0 * cutA;
+      bassOffsetB = -18.0 * (1.0 - liftB);
+    }
+
+    if (el.crossfaderVal) {
+      el.crossfaderVal.textContent = `A ${Math.round(safeA * 100)}% · B ${Math.round(safeB * 100)}%`;
+    }
+    mixState.monitorMode = "curves";
+    updateMonitorIndicator();
+    applyAudioGraphGains(safeA, safeB, bassOffsetA, bassOffsetB, immediate);
   }
 
   function applyPlaybackRate(audioEl, rate) {
@@ -405,6 +558,7 @@
       mixState.deckBRate = applyPlaybackRate(mixState.decks.B.audio, 1.0);
     }
     updateDeckBRateUI();
+    syncVisualEditor();
   }
 
   function renderDeckMetadata(deckId) {
@@ -611,6 +765,7 @@
       if (mixState.decks[deckId].track && mixState.decks[deckId].track.track_id === trackId) {
         mixState.decks[deckId].peaks = cached;
         drawDeckWaveform(deckId);
+        syncVisualEditor();
       }
       return;
     }
@@ -624,6 +779,7 @@
         if (mixState.decks[deckId].track && mixState.decks[deckId].track.track_id === trackId) {
           mixState.decks[deckId].peaks = data.peaks;
           drawDeckWaveform(deckId);
+          syncVisualEditor();
         }
       }
     } catch (_) {}
@@ -714,7 +870,161 @@
     renderCatalogList();
   }
 
-  function setOutPointSec(sec) {
+  function formatMinSecTenth(sec) {
+    const safe = Math.max(0, Number(sec) || 0);
+    const m = Math.floor(safe / 60);
+    const rem = safe - m * 60;
+    return `${m}:${rem.toFixed(1).padStart(4, "0")}`;
+  }
+
+  function updateVisualSummaryAndButtons() {
+    const bars = Number(mixState.overlapBars) || 0;
+    const secStr = `${Number(mixState.crossfadeSec || 8).toFixed(1)}s`;
+    const presetObj = mixState.presets[mixState.transitionPreset] || null;
+    const presetLabel = mixState.transitionPreset === "custom"
+      ? "Personalizada"
+      : (presetObj && presetObj.label ? presetObj.label : mixState.transitionPreset);
+
+    if (el.barsGroup) {
+      el.barsGroup.querySelectorAll("[data-bars]").forEach((btn) => {
+        const b = Number(btn.getAttribute("data-bars"));
+        const active = bars > 0 && b === bars;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+    }
+    if (el.barsDuration) {
+      el.barsDuration.textContent = bars > 0 ? `${bars} barras · ${secStr}` : `Manual · ${secStr}`;
+    }
+
+    if (el.presetsGroup) {
+      el.presetsGroup.querySelectorAll("[data-preset]").forEach((btn) => {
+        const p = btn.getAttribute("data-preset");
+        const active = p === mixState.transitionPreset;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+      });
+    }
+    if (el.presetCustomBadge) {
+      el.presetCustomBadge.classList.toggle("hidden", mixState.transitionPreset !== "custom");
+    }
+
+    if (el.visualSummary) {
+      el.visualSummary.textContent = bars > 0
+        ? `${bars} barras · ${secStr} · ${presetLabel}`
+        : `Manual · ${secStr} · ${presetLabel}`;
+    }
+    if (el.visualOutReadout) {
+      el.visualOutReadout.textContent = `Out A: ${formatMinSecTenth(mixState.outPointSec)}`;
+    }
+    if (el.visualInReadout) {
+      el.visualInReadout.textContent = `In B: ${formatMinSecTenth(mixState.inPointSec)}`;
+    }
+  }
+
+  function ensureVisualEditorInstance() {
+    if (mixState.visualEditor || !el.visualCanvas) return mixState.visualEditor;
+    const api = getVisualApi();
+    if (!api || typeof api.create !== "function") return null;
+    mixState.visualEditor = api.create({
+      canvas: el.visualCanvas,
+      onCurvesChange: (curveA, curveB, presetName) => {
+        mixState.deckACurve = cloneCurvePoints(curveA);
+        mixState.deckBCurve = cloneCurvePoints(curveB);
+        mixState.transitionPreset = presetName || "custom";
+        updateVisualSummaryAndButtons();
+      },
+      onOutPointChange: (nextOutSec) => {
+        setOutPointSec(nextOutSec, { skipVisualSync: true });
+        updateVisualSummaryAndButtons();
+      },
+      onInPointChange: (nextInSec) => {
+        setInPointSec(nextInSec, { skipVisualSync: true });
+        updateVisualSummaryAndButtons();
+      },
+    });
+    return mixState.visualEditor;
+  }
+
+  function syncVisualEditor() {
+    updateVisualSummaryAndButtons();
+    const editor = ensureVisualEditorInstance();
+    if (!editor) return;
+    const deckA = mixState.decks.A;
+    const deckB = mixState.decks.B;
+    editor.setState({
+      deckA: {
+        peaks: deckA.peaks,
+        durationSec: getTrackDurationSec(deckA),
+        bpm: deckA.track && deckA.track.audio_features ? Number(deckA.track.audio_features.bpm) : null,
+        title: deckA.track ? deckA.track.title : "Sin pista",
+      },
+      deckB: {
+        peaks: deckB.peaks,
+        durationSec: getTrackDurationSec(deckB),
+        bpm: deckB.track && deckB.track.audio_features ? Number(deckB.track.audio_features.bpm) : null,
+        title: deckB.track ? deckB.track.title : "Sin pista",
+        rate: mixState.deckBRate,
+      },
+      outPointSec: mixState.outPointSec,
+      inPointSec: mixState.inPointSec,
+      crossfadeSec: mixState.crossfadeSec,
+      overlapBars: mixState.overlapBars,
+      deckACurve: mixState.deckACurve,
+      deckBCurve: mixState.deckBCurve,
+    });
+  }
+
+  function applyBarLength(bars, options = {}) {
+    const cleanBars = Number(bars);
+    mixState.overlapBars = [0, 2, 4, 8].includes(cleanBars) ? cleanBars : 4;
+    if (!options.preserveDuration && mixState.overlapBars > 0) {
+      const trackA = mixState.decks.A.track;
+      const bpmA = trackA && trackA.audio_features ? Number(trackA.audio_features.bpm) : null;
+      mixState.crossfadeSec = computeBarsDurationSec(bpmA, mixState.overlapBars);
+    }
+    if (el.durationSelect) {
+      const rounded = String(Math.round(mixState.crossfadeSec));
+      const hasOpt = Array.from(el.durationSelect.options).some((o) => o.value === rounded);
+      if (hasOpt) el.durationSelect.value = rounded;
+    }
+    drawDeckWaveform("A");
+    drawDeckWaveform("B");
+    syncVisualEditor();
+  }
+
+  function applyTransitionPreset(presetKey, customCurves = null) {
+    if (presetKey === "custom" && customCurves) {
+      mixState.transitionPreset = "custom";
+      mixState.deckACurve = cloneCurvePoints(customCurves.deckA);
+      mixState.deckBCurve = cloneCurvePoints(customCurves.deckB);
+      syncVisualEditor();
+      return;
+    }
+    const chosen = mixState.presets[presetKey] || mixState.presets.equal_power || FALLBACK_PRESETS.equal_power;
+    mixState.transitionPreset = mixState.presets[presetKey] ? presetKey : "equal_power";
+    mixState.deckACurve = cloneCurvePoints(chosen.deck_a);
+    mixState.deckBCurve = cloneCurvePoints(chosen.deck_b);
+    if (chosen.curve_type) {
+      mixState.curveType = chosen.curve_type;
+      if (el.curveSelect) el.curveSelect.value = chosen.curve_type;
+    }
+    syncVisualEditor();
+  }
+
+  function nudgeCuePoint(deckId, kind, sign) {
+    const deck = mixState.decks[deckId];
+    const bpm = deck.track && deck.track.audio_features ? Number(deck.track.audio_features.bpm) : 0;
+    const stepSec = kind === "beat" && Number.isFinite(bpm) && bpm > 0 ? (60.0 / bpm) : 0.5;
+    const delta = stepSec * sign;
+    if (deckId === "A") {
+      setOutPointSec(mixState.outPointSec + delta);
+    } else {
+      setInPointSec(mixState.inPointSec + delta);
+    }
+  }
+
+  function setOutPointSec(sec, options = {}) {
     const deckA = mixState.decks.A;
     const dur = getTrackDurationSec(deckA);
     let val = Math.max(0, Number(sec) || 0);
@@ -722,9 +1032,14 @@
     mixState.outPointSec = Number(val.toFixed(1));
     if (el.aOutInput) el.aOutInput.value = mixState.outPointSec.toFixed(1);
     drawDeckWaveform("A");
+    if (!options.skipVisualSync) {
+      syncVisualEditor();
+    } else if (el.visualOutReadout) {
+      el.visualOutReadout.textContent = `Out A: ${formatMinSecTenth(mixState.outPointSec)}`;
+    }
   }
 
-  function setInPointSec(sec) {
+  function setInPointSec(sec, options = {}) {
     const deckB = mixState.decks.B;
     const dur = getTrackDurationSec(deckB);
     let val = Math.max(0, Number(sec) || 0);
@@ -732,6 +1047,11 @@
     mixState.inPointSec = Number(val.toFixed(1));
     if (el.bInInput) el.bInInput.value = mixState.inPointSec.toFixed(1);
     drawDeckWaveform("B");
+    if (!options.skipVisualSync) {
+      syncVisualEditor();
+    } else if (el.visualInReadout) {
+      el.visualInReadout.textContent = `In B: ${formatMinSecTenth(mixState.inPointSec)}`;
+    }
   }
 
   async function loadTrackIntoDeck(deckId, track, options = {}) {
@@ -749,6 +1069,10 @@
     deck.audio.load();
 
     if (deckId === "A") {
+      if (mixState.overlapBars > 0 && !options.preserveDuration) {
+        const bpmA = track.audio_features ? Number(track.audio_features.bpm) : null;
+        mixState.crossfadeSec = computeBarsDurationSec(bpmA, mixState.overlapBars);
+      }
       if (typeof options.outPointSec === "number") {
         setOutPointSec(options.outPointSec);
       } else {
@@ -767,6 +1091,7 @@
 
     renderDeckMetadata(deckId);
     applyMixerParams(true);
+    syncVisualEditor();
     fetchWaveformForDeck(deckId, track.track_id);
 
     if (deckId === "A") {
@@ -789,9 +1114,25 @@
       }
       ensureMixAudioGraph();
       resumeMixAudioCtx();
+
+      if (!mixState.preview.active) {
+        const otherId = deckId === "A" ? "B" : "A";
+        const otherDeck = mixState.decks[otherId];
+        if (otherDeck.audio.paused) {
+          mixState.monitorMode = deckId === "A" ? "solo_A" : "solo_B";
+          setCrossfader(deckId === "A" ? 0.0 : 1.0, { keepMonitorMode: true });
+        } else {
+          mixState.monitorMode = "crossfader";
+          applyMixerParams(false);
+        }
+      }
+
       try {
         await deck.audio.play();
-        setStatus(`Reproduciendo Deck ${deckId}: ${deck.track.title}`);
+        const modeText = mixState.monitorMode === "solo_B"
+          ? " · Escuchando Deck B (100%)"
+          : (mixState.monitorMode === "solo_A" ? " · Escuchando Deck A (100%)" : "");
+        setStatus(`Reproduciendo Deck ${deckId}: ${deck.track.title}${modeText}`);
         startWaveformLoopIfNeeded();
       } catch (_) {
         setStatus(`No se pudo reproducir Deck ${deckId}.`);
@@ -802,6 +1143,24 @@
       }
       deck.audio.pause();
       updateDeckTimeReadout(deckId);
+      const otherId = deckId === "A" ? "B" : "A";
+      const otherDeck = mixState.decks[otherId];
+      if (otherDeck.audio.paused) {
+        mixState.monitorMode = "idle";
+        updateMonitorIndicator();
+      } else {
+        mixState.monitorMode = otherId === "A" ? "solo_A" : "solo_B";
+        setCrossfader(otherId === "A" ? 0.0 : 1.0, { keepMonitorMode: true });
+      }
+    }
+  }
+
+  function syncPreviewButtonsUI(running) {
+    const label = running ? "■ Detener Prueba (A → B)" : "▶ Probar Transición (A → B)";
+    for (const btn of [el.btnPreview, el.visualPreviewBtn]) {
+      if (!btn) continue;
+      btn.classList.toggle("is-running", running);
+      btn.textContent = label;
     }
   }
 
@@ -812,17 +1171,20 @@
     }
     mixState.preview.active = false;
     mixState.preview.phase = "idle";
-    if (el.btnPreview) {
-      el.btnPreview.classList.remove("is-running");
-      el.btnPreview.textContent = "▶ Probar Transición (A → B)";
+    syncPreviewButtonsUI(false);
+    if (mixState.visualEditor) {
+      mixState.visualEditor.setPlayhead(null, "idle");
     }
     if (resetCrossfader) {
       setCrossfader(0);
     }
   }
 
-  function setCrossfader(posZeroToOne) {
+  function setCrossfader(posZeroToOne, options = {}) {
     mixState.crossfaderPos = clamp(Number(posZeroToOne) || 0, 0, 1);
+    if (!options.keepMonitorMode) {
+      mixState.monitorMode = "crossfader";
+    }
     if (el.crossfader) {
       el.crossfader.value = String(Math.round(mixState.crossfaderPos * 100));
     }
@@ -834,6 +1196,8 @@
       stopPreviewTransition(false);
       mixState.decks.A.audio.pause();
       mixState.decks.B.audio.pause();
+      mixState.monitorMode = "idle";
+      updateMonitorIndicator();
       updateDeckTimeReadout("A");
       updateDeckTimeReadout("B");
       setStatus("Audición de transición detenida.");
@@ -867,13 +1231,16 @@
     } catch (_) {}
 
     refreshDeckBSyncRate();
-    setCrossfader(0.0);
+    const startGainA = evaluateCurveGain(mixState.deckACurve, 0.0);
+    applyCurveMixerGains(startGainA, 0.0, 0.0, true);
+    if (el.crossfader) el.crossfader.value = "0";
 
     mixState.preview = {
       active: true,
       phase: "lead_in",
       rafId: null,
       fadeStartPerf: 0,
+      postStartPerf: 0,
       bStarted: false,
       leadStartSec: leadStart,
       outSec,
@@ -881,15 +1248,12 @@
       durationSec: Math.max(0.5, Number(mixState.crossfadeSec) || 8),
     };
 
-    if (el.btnPreview) {
-      el.btnPreview.classList.add("is-running");
-      el.btnPreview.textContent = "■ Detener Prueba (A → B)";
-    }
+    syncPreviewButtonsUI(true);
 
     try {
       await deckA.audio.play();
       startWaveformLoopIfNeeded();
-      setStatus(`Audicionando pre-entrada en Deck A (${formatTime(leadStart)} → Out ${formatTime(outSec)})…`);
+      setStatus(`Audicionando contexto previo Deck A (${formatTime(leadStart)} → Out ${formatTime(outSec)})…`);
     } catch (_) {
       stopPreviewTransition(false);
       setStatus("No se pudo iniciar la reproducción para probar la transición.");
@@ -901,6 +1265,10 @@
 
       if (mixState.preview.phase === "lead_in") {
         const curA = deckA.audio.currentTime || 0;
+        const relSec = curA - mixState.preview.outSec;
+        if (mixState.visualEditor) {
+          mixState.visualEditor.setPlayhead(relSec, "lead_in");
+        }
         if (curA >= mixState.preview.outSec || deckA.audio.ended) {
           mixState.preview.phase = "crossfading";
           mixState.preview.fadeStartPerf = now;
@@ -916,18 +1284,42 @@
               return;
             }
           }
-          setStatus(`Mezclando A → B (${mixState.curveType}, ${mixState.preview.durationSec}s${mixState.bassSwap ? ", Bass Swap" : ""})…`);
+          const presetInfo = mixState.presets[mixState.transitionPreset];
+          const pLabel = presetInfo ? presetInfo.label : mixState.transitionPreset;
+          setStatus(`Ejecutando curvas (${pLabel}, ${mixState.preview.durationSec.toFixed(1)}s${mixState.bassSwap ? ", Bass Swap" : ""})…`);
         }
       } else if (mixState.preview.phase === "crossfading") {
         const elapsedSec = (now - mixState.preview.fadeStartPerf) / 1000.0;
         const progress = clamp(elapsedSec / mixState.preview.durationSec, 0, 1);
-        setCrossfader(progress);
+        const gainA = evaluateCurveGain(mixState.deckACurve, progress);
+        const gainB = evaluateCurveGain(mixState.deckBCurve, progress);
+        applyCurveMixerGains(gainA, gainB, progress, false);
+        if (el.crossfader) {
+          el.crossfader.value = String(Math.round(progress * 100));
+        }
+        if (mixState.visualEditor) {
+          mixState.visualEditor.setPlayhead(elapsedSec, "crossfading");
+        }
         if (progress >= 1.0) {
           try {
             deckA.audio.pause();
           } catch (_) {}
           updateDeckTimeReadout("A");
+          mixState.preview.phase = "post_roll";
+          mixState.preview.postStartPerf = now;
+          const endGainB = evaluateCurveGain(mixState.deckBCurve, 1.0);
+          applyCurveMixerGains(0.0, endGainB, 1.0, false);
+          setStatus(`Post-mezcla sobre "${deckB.track.title}"…`);
+        }
+      } else if (mixState.preview.phase === "post_roll") {
+        const postElapsed = (now - mixState.preview.postStartPerf) / 1000.0;
+        if (mixState.visualEditor) {
+          mixState.visualEditor.setPlayhead(mixState.preview.durationSec + postElapsed, "post_roll");
+        }
+        if (postElapsed >= PREVIEW_POST_SEC || deckB.audio.ended) {
+          mixState.monitorMode = "solo_B";
           stopPreviewTransition(false);
+          setCrossfader(1.0, { keepMonitorMode: true });
           setStatus(`Transición completada sobre "${deckB.track.title}".`);
           return;
         }
@@ -1093,6 +1485,13 @@
       linear: "Lineal",
       fast_cut: "Corte rápido",
     };
+    const presetNames = {
+      late_vocal_cut: "Corte tardío de voz",
+      equal_power: "Mezcla suave",
+      drop_swap: "Corte rápido / Drop",
+      smooth_in: "Entrada progresiva B",
+      custom: "Personalizada",
+    };
 
     for (const tr of mixState.transitions) {
       const fromTitle = tr.from_track ? tr.from_track.title : `Track #${tr.from_track_id}`;
@@ -1105,12 +1504,14 @@
       const scoreBadge = tr.compatibility_score !== null && tr.compatibility_score !== undefined
         ? `<span class="compat-badge is-harmonic">${Math.round(Number(tr.compatibility_score))}/100</span>`
         : "";
+      const barsTxt = Number(tr.overlap_bars) > 0 ? `${tr.overlap_bars} barras · ` : "";
+      const presetTxt = presetNames[tr.transition_preset] || curveNames[tr.curve_type] || tr.curve_type;
 
       row.innerHTML = `
         <div class="mix-row-left">
           <div class="lib-meta">
             <div class="lib-title">${escapeHtml(fromTitle)} → ${escapeHtml(toTitle)}</div>
-            <div class="lib-sub">${escapeHtml(fromArtist)} → ${escapeHtml(toArtist)} · Out ${Number(tr.out_point_sec).toFixed(1)}s · In ${Number(tr.in_point_sec).toFixed(1)}s · ${Number(tr.crossfade_sec).toFixed(0)}s (${escapeHtml(curveNames[tr.curve_type] || tr.curve_type)})${tr.bass_swap ? " · Bass Swap" : ""}${tr.bpm_sync ? " · Sync BPM" : ""}</div>
+            <div class="lib-sub">${escapeHtml(fromArtist)} → ${escapeHtml(toArtist)} · Out ${Number(tr.out_point_sec).toFixed(1)}s · In ${Number(tr.in_point_sec).toFixed(1)}s · ${barsTxt}${Number(tr.crossfade_sec).toFixed(1)}s (${escapeHtml(presetTxt)})${tr.bass_swap ? " · Bass Swap" : ""}${tr.bpm_sync ? " · Sync BPM" : ""}</div>
             ${tr.notes ? `<div class="lib-sub">Nota: ${escapeHtml(tr.notes)}</div>` : ""}
           </div>
         </div>
@@ -1149,8 +1550,32 @@
     mixState.curveType = tr.curve_type || "equal_power";
     if (el.curveSelect) el.curveSelect.value = mixState.curveType;
 
+    const savedBars = tr.overlap_bars !== undefined && tr.overlap_bars !== null ? Number(tr.overlap_bars) : 4;
+    mixState.overlapBars = [0, 2, 4, 8].includes(savedBars) ? savedBars : 4;
     mixState.crossfadeSec = Number(tr.crossfade_sec || 8);
     if (el.durationSelect) el.durationSelect.value = String(Math.round(mixState.crossfadeSec));
+
+    let parsedA = Array.isArray(tr.deck_a_curve) ? tr.deck_a_curve : null;
+    let parsedB = Array.isArray(tr.deck_b_curve) ? tr.deck_b_curve : null;
+    if (!parsedA && tr.deck_a_curve_json) {
+      try {
+        parsedA = JSON.parse(tr.deck_a_curve_json);
+      } catch (_) {}
+    }
+    if (!parsedB && tr.deck_b_curve_json) {
+      try {
+        parsedB = JSON.parse(tr.deck_b_curve_json);
+      } catch (_) {}
+    }
+
+    const savedPreset = tr.transition_preset || "equal_power";
+    if (Array.isArray(parsedA) && parsedA.length >= 2 && Array.isArray(parsedB) && parsedB.length >= 2) {
+      mixState.transitionPreset = savedPreset;
+      mixState.deckACurve = cloneCurvePoints(parsedA);
+      mixState.deckBCurve = cloneCurvePoints(parsedB);
+    } else {
+      applyTransitionPreset(savedPreset);
+    }
 
     mixState.bassSwap = Boolean(tr.bass_swap);
     updateBassSwapUI();
@@ -1158,9 +1583,16 @@
     mixState.bpmSync = Boolean(tr.bpm_sync);
     if (el.notesInput) el.notesInput.value = tr.notes || "";
 
-    await loadTrackIntoDeck("A", fromTrack, { outPointSec: Number(tr.out_point_sec || 0) });
-    await loadTrackIntoDeck("B", toTrack, { inPointSec: Number(tr.in_point_sec || 0) });
-    setCrossfader(0.0);
+    await loadTrackIntoDeck("A", fromTrack, {
+      outPointSec: Number(tr.out_point_sec || 0),
+      preserveDuration: true,
+    });
+    await loadTrackIntoDeck("B", toTrack, {
+      inPointSec: Number(tr.in_point_sec || 0),
+    });
+    mixState.monitorMode = "idle";
+    setCrossfader(0.0, { keepMonitorMode: true });
+    applyBarLength(mixState.overlapBars, { preserveDuration: true });
     setStatus(`Transición cargada: ${fromTrack.title} → ${toTrack.title}`);
   }
 
@@ -1179,6 +1611,10 @@
       in_point_sec: mixState.inPointSec,
       crossfade_sec: mixState.crossfadeSec,
       curve_type: mixState.curveType,
+      overlap_bars: mixState.overlapBars,
+      transition_preset: mixState.transitionPreset,
+      deck_a_curve_json: JSON.stringify(cloneCurvePoints(mixState.deckACurve)),
+      deck_b_curve_json: JSON.stringify(cloneCurvePoints(mixState.deckBCurve)),
       bass_swap: mixState.bassSwap,
       bpm_sync: mixState.bpmSync,
       compatibility_score: mixState.currentCompatibility ? Number(mixState.currentCompatibility.score) : null,
@@ -1285,6 +1721,22 @@
     if (el.panelTransitions) el.panelTransitions.classList.toggle("hidden", isCat);
   }
 
+  async function loadMixPresets() {
+    if (mixState.presetsLoaded) return;
+    try {
+      const res = await fetch("/api/mix/presets", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data && data.presets && typeof data.presets === "object") {
+        mixState.presets = { ...FALLBACK_PRESETS, ...data.presets };
+        mixState.presetsLoaded = true;
+        if (mixState.transitionPreset !== "custom") {
+          applyTransitionPreset(mixState.transitionPreset);
+        }
+      }
+    } catch (_) {}
+  }
+
   function pauseAll() {
     stopPreviewTransition(false);
     for (const id of ["A", "B"]) {
@@ -1294,6 +1746,8 @@
       } catch (_) {}
       updateDeckTimeReadout(id);
     }
+    mixState.monitorMode = "idle";
+    updateMonitorIndicator();
   }
 
   function openMixStudio() {
@@ -1312,6 +1766,8 @@
 
     drawDeckWaveform("A");
     drawDeckWaveform("B");
+    syncVisualEditor();
+    loadMixPresets();
     loadStudioCatalogData();
     loadTransitions();
     startWaveformLoopIfNeeded();
@@ -1359,6 +1815,7 @@
     deck.audio.addEventListener("loadedmetadata", () => {
       updateDeckTimeReadout(deckId);
       drawDeckWaveform(deckId);
+      syncVisualEditor();
     });
     deck.audio.addEventListener("timeupdate", () => {
       updateDeckTimeReadout(deckId);
@@ -1371,10 +1828,18 @@
     deck.audio.addEventListener("pause", () => {
       updateDeckTimeReadout(deckId);
       drawDeckWaveform(deckId);
+      if (!mixState.preview.active && mixState.decks.A.audio.paused && mixState.decks.B.audio.paused) {
+        mixState.monitorMode = "idle";
+        updateMonitorIndicator();
+      }
     });
     deck.audio.addEventListener("ended", () => {
       updateDeckTimeReadout(deckId);
       drawDeckWaveform(deckId);
+      if (!mixState.preview.active && mixState.decks.A.audio.paused && mixState.decks.B.audio.paused) {
+        mixState.monitorMode = "idle";
+        updateMonitorIndicator();
+      }
     });
 
     if (canvas) {
@@ -1446,6 +1911,7 @@
 
   if (el.crossfader) {
     el.crossfader.addEventListener("input", () => {
+      mixState.monitorMode = "crossfader";
       setCrossfader(Number(el.crossfader.value || 0) / 100.0);
     });
   }
@@ -1457,11 +1923,48 @@
   }
   if (el.durationSelect) {
     el.durationSelect.addEventListener("change", () => {
+      mixState.overlapBars = 0;
       mixState.crossfadeSec = Math.max(1, Number(el.durationSelect.value || 8));
       drawDeckWaveform("A");
       drawDeckWaveform("B");
+      syncVisualEditor();
     });
   }
+
+  if (el.barsGroup) {
+    el.barsGroup.querySelectorAll("[data-bars]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyBarLength(Number(btn.getAttribute("data-bars") || 4));
+      });
+    });
+  }
+
+  if (el.presetsGroup) {
+    el.presetsGroup.querySelectorAll("[data-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const key = btn.getAttribute("data-preset");
+        if (key) applyTransitionPreset(key);
+      });
+    });
+  }
+
+  if (el.nudgeABeatMinus) el.nudgeABeatMinus.addEventListener("click", () => nudgeCuePoint("A", "beat", -1));
+  if (el.nudgeAHalfMinus) el.nudgeAHalfMinus.addEventListener("click", () => nudgeCuePoint("A", "half", -1));
+  if (el.nudgeAHalfPlus) el.nudgeAHalfPlus.addEventListener("click", () => nudgeCuePoint("A", "half", 1));
+  if (el.nudgeABeatPlus) el.nudgeABeatPlus.addEventListener("click", () => nudgeCuePoint("A", "beat", 1));
+
+  if (el.nudgeBBeatMinus) el.nudgeBBeatMinus.addEventListener("click", () => nudgeCuePoint("B", "beat", -1));
+  if (el.nudgeBHalfMinus) el.nudgeBHalfMinus.addEventListener("click", () => nudgeCuePoint("B", "half", -1));
+  if (el.nudgeBHalfPlus) el.nudgeBHalfPlus.addEventListener("click", () => nudgeCuePoint("B", "half", 1));
+  if (el.nudgeBBeatPlus) el.nudgeBBeatPlus.addEventListener("click", () => nudgeCuePoint("B", "beat", 1));
+
+  if (el.visualPreviewBtn) el.visualPreviewBtn.addEventListener("click", startPreviewTransition);
+
+  window.addEventListener("resize", () => {
+    if (mixState.open && mixState.visualEditor) {
+      mixState.visualEditor.render();
+    }
+  });
 
   bindEqSlider(el.eqALow, el.eqALowVal, "A", "low");
   bindEqSlider(el.eqAMid, el.eqAMidVal, "A", "mid");
@@ -1496,6 +1999,8 @@
   bindDeckAudioAndCanvas("B");
   updateBassSwapUI();
   updateDeckBRateUI();
+  updateMonitorIndicator();
+  updateVisualSummaryAndButtons();
 
   window.DJUTA_MIX_STUDIO = {
     open: openMixStudio,

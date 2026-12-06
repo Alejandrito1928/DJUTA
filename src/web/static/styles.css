@@ -2129,3 +2129,217 @@ body.is-tab-hidden .river-layer,
     grid-template-columns: minmax(300px, 1.12fr) minmax(300px, 0.92fr) minmax(300px, 1.12fr);
   }
 }
+
+/* Fase 5B: Escucha Inteligente + Editor Visual de Transiciones */
+.mix-monitor-row {
+  display: flex;
+  justify-content: center;
+}
+
+.mix-monitor-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: var(--text-muted);
+}
+
+.mix-monitor-badge.is-solo-a {
+  background: rgba(122, 31, 43, 0.55);
+  border-color: #F472B6;
+  color: #FCE7F3;
+}
+
+.mix-monitor-badge.is-solo-b {
+  background: rgba(22, 101, 52, 0.55);
+  border-color: #4ADE80;
+  color: #DCFCE7;
+}
+
+.mix-monitor-badge.is-curves {
+  background: rgba(8, 145, 178, 0.35);
+  border-color: #22D3EE;
+  color: #CFFAFE;
+}
+
+.mix-visual-panel {
+  background: var(--surface-panel);
+  border: 1px solid rgba(212, 106, 126, 0.32);
+  border-radius: 16px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.mix-visual-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+}
+
+.mix-visual-title-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.mix-visual-title-group h2 {
+  font-size: 0.94rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #FFFFFF;
+}
+
+.mix-visual-summary {
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(122, 31, 43, 0.52);
+  border: 1px solid rgba(212, 106, 126, 0.55);
+  color: #FDE8EC;
+}
+
+.mix-visual-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.mix-bars-group,
+.mix-presets-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.mix-chip-btn {
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-main);
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.mix-chip-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.mix-chip-btn.is-active {
+  background: linear-gradient(180deg, #922534 0%, var(--wine-primary) 100%);
+  border-color: var(--accent-live);
+  color: #FFFFFF;
+}
+
+.mix-bars-duration {
+  font-size: 0.74rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #86EFAC;
+}
+
+.mix-preset-custom-badge {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: rgba(180, 83, 9, 0.35);
+  border: 1px solid #FBBF24;
+  color: #FEF3C7;
+}
+
+.mix-visual-canvas-wrap {
+  background: #100B12;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  padding: 6px;
+}
+
+.mix-visual-canvas {
+  width: 100%;
+  height: 260px;
+  display: block;
+  border-radius: 8px;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.mix-nudge-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.mix-nudge-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.mix-nudge-label {
+  font-size: 0.75rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  margin-right: 4px;
+}
+
+.mix-nudge-btn {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.07);
+  color: #FFFFFF;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mix-nudge-btn:hover {
+  background: rgba(122, 31, 43, 0.65);
+  border-color: var(--accent-live);
+}
+
+.mix-nudge-center {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 260px;
+}
+
+.mix-visual-preview-btn {
+  width: auto;
+  min-width: 240px;
+  padding: 8px 16px;
+  font-size: 0.8rem;
+}
+
+.mix-visual-hint {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  text-align: center;
+}

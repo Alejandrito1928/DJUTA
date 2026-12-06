@@ -273,9 +273,9 @@
   <section class="mix-studio-view hidden" id="mix-studio-view" aria-label="Mix Studio">
     <div class="mix-studio-topbar">
       <div class="mix-studio-heading">
-        <span class="mix-studio-pill">FASE 5A · MIX STUDIO CORE</span>
+        <span class="mix-studio-pill">FASE 5B · MIX STUDIO VISUAL</span>
         <h1>Mix Studio</h1>
-        <span class="mix-studio-sub">Dual Deck · EQ Web Audio · -18 LUFS</span>
+        <span class="mix-studio-sub">Dual Deck · Editor Visual · EQ Web Audio · -18 LUFS</span>
       </div>
       <div class="mix-studio-top-actions">
         <span class="mix-status-msg" id="mix-status-msg">Carga pistas en Deck A y Deck B para diseñar tu mezcla.</span>
@@ -338,6 +338,9 @@
             <span>Deck A</span>
             <strong id="mix-crossfader-val">100% A · 0% B</strong>
             <span>Deck B</span>
+          </div>
+          <div class="mix-monitor-row">
+            <span class="mix-monitor-badge" id="mix-monitor-badge">En espera</span>
           </div>
           <input type="range" id="mix-crossfader" class="mix-crossfader-slider" min="0" max="100" step="1" value="0" aria-label="Crossfader A hacia B" />
         </div>
@@ -468,6 +471,62 @@
       </article>
     </div>
 
+    <!-- Zona central destacada: Editor Visual de Transiciones estilo Spotify -->
+    <section class="mix-visual-panel" id="mix-visual-panel" aria-label="Editor Visual de Transiciones">
+      <div class="mix-visual-head">
+        <div class="mix-visual-title-group">
+          <h2>Editor Visual de Transiciones</h2>
+          <span class="mix-visual-summary" id="mix-visual-summary">4 barras · 8.0s · Mezcla suave</span>
+        </div>
+
+        <div class="mix-visual-controls">
+          <div class="mix-bars-group" id="mix-bars-group" role="group" aria-label="Duración en compases">
+            <button type="button" class="mix-chip-btn" data-bars="2" aria-pressed="false">2 barras</button>
+            <button type="button" class="mix-chip-btn is-active" data-bars="4" aria-pressed="true">4 barras</button>
+            <button type="button" class="mix-chip-btn" data-bars="8" aria-pressed="false">8 barras</button>
+            <span class="mix-bars-duration" id="mix-bars-duration">4 barras · 8.0s</span>
+          </div>
+
+          <div class="mix-presets-group" id="mix-presets-group" role="group" aria-label="Presets de curva de transición">
+            <button type="button" class="mix-chip-btn" data-preset="late_vocal_cut" aria-pressed="false">Corte tardío de voz</button>
+            <button type="button" class="mix-chip-btn is-active" data-preset="equal_power" aria-pressed="true">Mezcla suave</button>
+            <button type="button" class="mix-chip-btn" data-preset="drop_swap" aria-pressed="false">Corte rápido / Drop</button>
+            <button type="button" class="mix-chip-btn" data-preset="smooth_in" aria-pressed="false">Entrada progresiva B</button>
+            <span class="mix-preset-custom-badge hidden" id="mix-preset-custom-badge">Personalizada</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="mix-visual-canvas-wrap">
+        <canvas id="mix-visual-canvas" class="mix-visual-canvas" width="1120" height="260" aria-label="Editor visual de transición A hacia B"></canvas>
+      </div>
+
+      <div class="mix-nudge-bar">
+        <div class="mix-nudge-group" aria-label="Ajuste fino Deck A Out">
+          <span class="mix-nudge-label mix-role-a" id="mix-visual-out-readout">Out A: 0:00.0</span>
+          <button type="button" class="mix-nudge-btn" id="mix-nudge-a-beat-minus" title="Mover Out de Deck A 1 beat atrás">-1 beat</button>
+          <button type="button" class="mix-nudge-btn" id="mix-nudge-a-half-minus" title="Mover Out de Deck A 0.5s atrás">-0.5s</button>
+          <button type="button" class="mix-nudge-btn" id="mix-nudge-a-half-plus" title="Mover Out de Deck A 0.5s adelante">+0.5s</button>
+          <button type="button" class="mix-nudge-btn" id="mix-nudge-a-beat-plus" title="Mover Out de Deck A 1 beat adelante">+1 beat</button>
+        </div>
+
+        <div class="mix-nudge-center">
+          <button type="button" class="mix-preview-btn mix-visual-preview-btn" id="mix-visual-preview-btn">
+            ▶ Probar Transición (A → B)
+          </button>
+          <span class="mix-visual-hint">Arrastra los nodos para moldear volumen o arrastra las ondas para alinear.</span>
+        </div>
+
+        <div class="mix-nudge-group" aria-label="Ajuste fino Deck B In">
+          <span class="mix-nudge-label mix-role-b" id="mix-visual-in-readout">In B: 0:00.0</span>
+          <button type="button" class="mix-nudge-btn" id="mix-nudge-b-beat-minus" title="Mover In de Deck B 1 beat atrás">-1 beat</button>
+          <button type="button" class="mix-nudge-btn" id="mix-nudge-b-half-minus" title="Mover In de Deck B 0.5s atrás">-0.5s</button>
+          <button type="button" class="mix-nudge-btn" id="mix-nudge-b-half-plus" title="Mover In de Deck B 0.5s adelante">+0.5s</button>
+          <button type="button" class="mix-nudge-btn" id="mix-nudge-b-beat-plus" title="Mover In de Deck B 1 beat adelante">+1 beat</button>
+        </div>
+      </div>
+    </section>
+
     <!-- Zona inferior amplia: Catálogo & Compatibilidad + Transiciones guardadas -->
     <section class="mix-bottom-panel" aria-label="Catálogo y transiciones guardadas">
       <div class="mix-bottom-tabs">
@@ -593,6 +652,7 @@
   <audio id="mix-audio-a" preload="metadata" crossorigin="same-origin"></audio>
   <audio id="mix-audio-b" preload="metadata" crossorigin="same-origin"></audio>
   <script src="/static/app.js" defer></script>
+  <script src="/static/mix_visual_editor.js" defer></script>
   <script src="/static/mix_studio.js" defer></script>
 </body>
 </html>
