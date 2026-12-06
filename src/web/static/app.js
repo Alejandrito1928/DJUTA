@@ -52,6 +52,11 @@
     lastSeekCommitMs: 0,
     pendingSeekTimer: null,
     drawerTab: "tracks",
+    activeMainView: "home",
+    lastExploreView: "home",
+    homeCenterMode: "overview",
+    homeTopArtists: [],
+    queueOverriddenByEntity: false,
     libSidebarSection: "albums",
     libCenterMode: "all",
     libSelectedEntity: null,
@@ -126,6 +131,7 @@
     connStatus: document.getElementById("conn-status"),
     stageGrid: document.getElementById("stage-grid"),
     zoneControls: document.getElementById("zone-controls"),
+    btnHome: document.getElementById("btn-home"),
     btnPlayer: document.getElementById("btn-player"),
     btnMixStudio: document.getElementById("btn-mix-studio"),
     btnLibrary: document.getElementById("btn-library"),
@@ -139,6 +145,17 @@
     quickQueueList: document.getElementById("quick-queue-list"),
     btnCloseLibrary: document.getElementById("btn-close-library"),
     libraryDrawer: document.getElementById("library-drawer"),
+    homeView: document.getElementById("home-view"),
+    libraryManageView: document.getElementById("library-manage-view"),
+    btnHomeOverview: document.getElementById("btn-home-overview"),
+    homeDashboard: document.getElementById("home-dashboard"),
+    homeEntityView: document.getElementById("home-entity-view"),
+    homeEntityList: document.getElementById("home-entity-list"),
+    homeTopArtistsSub: document.getElementById("home-top-artists-sub"),
+    homeTopArtistsGrid: document.getElementById("home-top-artists-grid"),
+    homeAlbumsGrid: document.getElementById("home-albums-grid"),
+    homeSetlistsSection: document.getElementById("home-setlists-section"),
+    homeSetlistsGrid: document.getElementById("home-setlists-grid"),
     btnLibAllTracks: document.getElementById("btn-lib-all-tracks"),
     libQuickFilters: document.getElementById("lib-quick-filters"),
     libFilterAlbums: document.getElementById("lib-filter-albums"),
@@ -187,6 +204,8 @@
     genreChips: document.getElementById("genre-chips"),
     chkSelectVisible: document.getElementById("chk-select-visible"),
     batchGenreBar: document.getElementById("batch-genre-bar"),
+    batchEmptyHint: document.getElementById("batch-empty-hint"),
+    batchEditorControls: document.getElementById("batch-editor-controls"),
     batchSelectedCount: document.getElementById("batch-selected-count"),
     batchGenreChips: document.getElementById("batch-genre-chips"),
     inputNewGenre: document.getElementById("input-new-genre"),
@@ -400,25 +419,43 @@
   }
 
   function syncTopNavTabs() {
-    const libOpen = Boolean(el.libraryDrawer && !el.libraryDrawer.classList.contains("hidden"));
     const wrappedOpen = Boolean(el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden"));
     const mixView = document.getElementById("mix-studio-view");
     const mixOpen = Boolean(mixView && !mixView.classList.contains("hidden"));
-    const activeTab = wrappedOpen ? "wrapped" : (mixOpen ? "mix" : (libOpen ? "library" : "player"));
+    const mainView = ["home", "player", "library"].includes(state.activeMainView) ? state.activeMainView : "home";
+    const activeTab = wrappedOpen ? "wrapped" : (mixOpen ? "mix" : mainView);
+
+    const showPlayer = !mixOpen && mainView === "player";
+    const showExploreShell = !mixOpen && (mainView === "home" || mainView === "library");
 
     if (el.stageGrid) {
-      el.stageGrid.classList.toggle("hidden", libOpen || mixOpen);
+      el.stageGrid.classList.toggle("hidden", !showPlayer);
+    }
+    if (el.libraryDrawer) {
+      el.libraryDrawer.classList.toggle("hidden", !showExploreShell);
+    }
+    if (el.homeView) {
+      el.homeView.classList.toggle("hidden", !showExploreShell || mainView !== "home");
+    }
+    if (el.libraryManageView) {
+      el.libraryManageView.classList.toggle("hidden", !showExploreShell || mainView !== "library");
     }
     if (el.zoneControls) {
       el.zoneControls.classList.toggle("hidden", mixOpen);
     }
     if (el.btnExpandPlayer) {
-      const isExpandedPlayer = !libOpen && !mixOpen;
-      el.btnExpandPlayer.classList.toggle("is-active", isExpandedPlayer);
-      el.btnExpandPlayer.setAttribute("aria-pressed", isExpandedPlayer ? "true" : "false");
+      const isPlayerView = !mixOpen && mainView === "player";
+      const backLabel = state.lastExploreView === "library" ? "⊞ Volver a Biblioteca" : "⊞ Volver a Inicio";
+      el.btnExpandPlayer.classList.toggle("is-active", isPlayerView);
+      el.btnExpandPlayer.setAttribute("aria-pressed", isPlayerView ? "true" : "false");
+      el.btnExpandPlayer.textContent = isPlayerView ? backLabel : "⛶ Vista grande";
+      el.btnExpandPlayer.title = isPlayerView
+        ? `Volver a ${state.lastExploreView === "library" ? "Biblioteca" : "Inicio"}`
+        : "Ir a la vista grande de Reproductor";
     }
 
     const map = [
+      [el.btnHome, "home"],
       [el.btnPlayer, "player"],
       [el.btnMixStudio, "mix"],
       [el.btnLibrary, "library"],
@@ -506,34 +543,51 @@
   }
 
   function setActiveMainView(targetView) {
+    const target = ["home", "player", "library"].includes(targetView) ? targetView : "home";
     setSettingsPopoverOpen(false);
     if (el.wrappedDrawer) el.wrappedDrawer.classList.add("hidden");
     if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.isOpen === "function" && window.DJUTA_MIX_STUDIO.isOpen()) {
-      window.DJUTA_MIX_STUDIO.close();
+      window.DJUTA_MIX_STUDIO.close({ skipViewRestore: true });
     }
 
-    if (targetView === "library") {
+    state.activeMainView = target;
+    if (target === "home" || target === "library") {
+      state.lastExploreView = target;
       setQuickQueueOpen(false);
-      if (el.libraryDrawer) el.libraryDrawer.classList.remove("hidden");
-      syncTopNavTabs();
-      loadLibrarySidebarData().then(() => {
-        if (state.libCenterMode === "setlist" && state.libSelectedEntity && state.libSelectedEntity.setId) {
+    }
+
+    syncTopNavTabs();
+
+    if (target === "home") {
+      Promise.allSettled([loadLibrarySidebarData(), loadHomeWrappedArtists()]).then(() => {
+        if (state.homeCenterMode === "setlist" && state.libSelectedEntity && state.libSelectedEntity.setId) {
           const exists = state.libSets.some((s) => Number(s.set_id) === Number(state.libSelectedEntity.setId));
           if (exists) {
             openLibrarySetlist(state.libSelectedEntity.setId);
           } else {
-            switchToAllTracksView();
+            switchToHomeOverview();
           }
+        } else {
+          renderHomeCenter();
         }
       });
+      renderHomeCenter();
       renderLibraryNowPlaying(getCurrentTrack());
       renderLibraryLyricsPreview();
       renderLibraryNextPreview();
       return;
     }
 
-    if (el.libraryDrawer) el.libraryDrawer.classList.add("hidden");
-    syncTopNavTabs();
+    if (target === "library") {
+      state.drawerTab = "tracks";
+      if (state.queueOverriddenByEntity) {
+        state.queueOverriddenByEntity = false;
+        refreshCatalog({ append: false });
+      } else {
+        renderDrawerList();
+      }
+      renderBatchGenreBar();
+    }
   }
 
   function updateLufsToggleUI() {
@@ -1580,6 +1634,9 @@
 
     renderCurrentTrackUI(promotedTrack, true);
     renderDrawerList();
+    if (state.homeCenterMode !== "overview") {
+      renderHomeCenter();
+    }
     el.progressSlider.value = "0";
     const curSec = toDeck.audio.currentTime || 0;
     el.timeCurrent.textContent = formatTime(curSec);
@@ -1753,6 +1810,9 @@
     pushRecentTrackId(track.track_id);
     renderCurrentTrackUI(track, reasonEnd !== "appload");
     renderDrawerList();
+    if (state.homeCenterMode !== "overview") {
+      renderHomeCenter();
+    }
     el.progressSlider.value = "0";
     el.timeCurrent.textContent = "0:00";
     el.timeTotal.textContent = track.duration_ms ? formatTime(track.duration_ms / 1000) : "0:00";
@@ -1876,7 +1936,7 @@
     if (cur && cur.track_id === trackId) {
       renderCurrentTrackUI(cur, false);
     }
-    if (state.libCenterMode === "favorites" && !isFav) {
+    if ((state.libCenterMode === "favorites" || state.homeCenterMode === "favorites") && !isFav) {
       state.libEntityTracks = state.libEntityTracks.filter((t) => t.track_id !== trackId);
       if (state.libSelectedEntity) {
         state.libSelectedEntity.sub = `${state.libEntityTracks.length} pista${state.libEntityTracks.length === 1 ? "" : "s"} guardada${state.libEntityTracks.length === 1 ? "" : "s"}`;
@@ -1884,6 +1944,7 @@
     }
     renderLibrarySidebar();
     renderDrawerList();
+    renderHomeCenter();
   }
 
   async function toggleFavoriteTrack(trackId) {
@@ -1921,12 +1982,19 @@
   function renderBatchGenreBar() {
     if (!el.batchGenreBar) return;
     const selCount = state.selectedTrackIds.size;
-    const show = state.drawerTab === "tracks" && selCount > 0;
-    el.batchGenreBar.classList.toggle("hidden", !show);
-    if (!show) return;
+    const hasSelection = selCount > 0;
+    el.batchGenreBar.classList.remove("hidden");
 
     if (el.batchSelectedCount) {
       el.batchSelectedCount.textContent = `${selCount} pista${selCount === 1 ? "" : "s"} seleccionada${selCount === 1 ? "" : "s"}`;
+      el.batchSelectedCount.classList.toggle("has-selection", hasSelection);
+    }
+
+    if (el.batchEmptyHint) {
+      el.batchEmptyHint.classList.toggle("hidden", hasSelection);
+    }
+    if (el.batchEditorControls) {
+      el.batchEditorControls.classList.toggle("is-disabled", !hasSelection);
     }
 
     if (el.batchGenreChips) {
@@ -1937,7 +2005,9 @@
         const active = state.batchSelectedGenreIds.has(g.genre_id);
         btn.className = `chip-btn ${active ? "active" : ""}`;
         btn.textContent = g.genre_name;
+        btn.disabled = !hasSelection;
         btn.addEventListener("click", () => {
+          if (!state.selectedTrackIds.size) return;
           if (state.batchSelectedGenreIds.has(g.genre_id)) {
             state.batchSelectedGenreIds.delete(g.genre_id);
           } else {
@@ -1949,9 +2019,15 @@
       }
     }
 
+    if (el.inputNewGenre) el.inputNewGenre.disabled = !hasSelection;
+    if (el.btnCreateGenre) el.btnCreateGenre.disabled = !hasSelection;
+    if (el.btnBatchClearSel) el.btnBatchClearSel.disabled = !hasSelection;
+    if (el.selectBatchLanguage) el.selectBatchLanguage.disabled = !hasSelection;
+    if (el.btnBatchApplyLanguage) el.btnBatchApplyLanguage.disabled = !hasSelection;
+
     const hasGenrePicked = state.batchSelectedGenreIds.size > 0;
-    if (el.btnBatchAddGenres) el.btnBatchAddGenres.disabled = !hasGenrePicked;
-    if (el.btnBatchRemoveGenres) el.btnBatchRemoveGenres.disabled = !hasGenrePicked;
+    if (el.btnBatchAddGenres) el.btnBatchAddGenres.disabled = !hasSelection || !hasGenrePicked;
+    if (el.btnBatchRemoveGenres) el.btnBatchRemoveGenres.disabled = !hasSelection || !hasGenrePicked;
   }
 
   async function applyBatchGenres(mode) {
@@ -2001,6 +2077,7 @@
       } else {
         renderDrawerList();
       }
+      renderHomeCenter();
       if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
         loadWrappedDashboard();
       }
@@ -2065,6 +2142,7 @@
       }
 
       await Promise.allSettled([loadGenres(), loadLibraryFacets(), refreshCatalog({ append: false })]);
+      renderHomeCenter();
       if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
         loadWrappedDashboard();
       }
@@ -2192,12 +2270,26 @@
       }
     } catch (_) {}
     renderLibrarySidebar();
+    renderHomeDashboard();
+  }
+
+  async function loadHomeWrappedArtists() {
+    try {
+      const res = await fetch("/api/wrapped", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      state.homeTopArtists = Array.isArray(data.top_artists) ? data.top_artists : [];
+      renderHomeDashboard();
+    } catch (_) {}
   }
 
   function renderLibrarySidebar() {
     if (!el.libSidebarList) return;
+    if (el.btnHomeOverview) {
+      el.btnHomeOverview.classList.toggle("is-active", state.homeCenterMode === "overview");
+    }
     if (el.btnLibAllTracks) {
-      el.btnLibAllTracks.classList.toggle("is-active", state.libCenterMode === "all");
+      el.btnLibAllTracks.classList.toggle("is-active", state.activeMainView === "library");
     }
     if (el.libQuickFilters) {
       el.libQuickFilters.querySelectorAll("[data-lib-section]").forEach((btn) => {
@@ -2215,7 +2307,7 @@
         return;
       }
       for (const alb of state.albums) {
-        const isAct = state.libCenterMode === "album" && state.libSelectedEntity && state.libSelectedEntity.id === alb.album_id;
+        const isAct = state.homeCenterMode === "album" && state.libSelectedEntity && state.libSelectedEntity.id === alb.album_id;
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `lib-sidebar-item ${isAct ? "active" : ""}`;
@@ -2244,7 +2336,7 @@
         return;
       }
       for (const art of state.libArtistsIndex) {
-        const isAct = state.libCenterMode === "artist" && state.libSelectedEntity && state.libSelectedEntity.id === art.name;
+        const isAct = state.homeCenterMode === "artist" && state.libSelectedEntity && state.libSelectedEntity.id === art.name;
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `lib-sidebar-item ${isAct ? "active" : ""}`;
@@ -2274,7 +2366,7 @@
         return;
       }
       for (const s of state.libSets) {
-        const isAct = state.libCenterMode === "setlist" && state.libSelectedEntity && Number(state.libSelectedEntity.setId) === Number(s.set_id);
+        const isAct = state.homeCenterMode === "setlist" && state.libSelectedEntity && Number(state.libSelectedEntity.setId) === Number(s.set_id);
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = `lib-sidebar-item ${isAct ? "active" : ""}`;
@@ -2295,7 +2387,7 @@
     if (sec === "favorites") {
       const favCollectionBtn = document.createElement("button");
       favCollectionBtn.type = "button";
-      const isFavView = state.libCenterMode === "favorites";
+      const isFavView = state.homeCenterMode === "favorites";
       favCollectionBtn.className = `lib-sidebar-item ${isFavView ? "active" : ""}`;
       favCollectionBtn.innerHTML = `
         <div class="lib-sidebar-thumb">♥</div>
@@ -2332,14 +2424,239 @@
     }
   }
 
-  async function switchToAllTracksView() {
+  function renderHomeDashboard() {
+    if (el.homeTopArtistsGrid) {
+      el.homeTopArtistsGrid.innerHTML = "";
+      const artistMetaByKey = new Map();
+      for (const a of state.libArtistsIndex) {
+        if (a && a.name) artistMetaByKey.set(a.name.trim().toLowerCase(), a);
+      }
+
+      const playedArtists = (state.homeTopArtists || [])
+        .filter((a) => Number(a.play_count || 0) > 0)
+        .sort((a, b) => (Number(b.play_count || 0) - Number(a.play_count || 0)) || (Number(b.track_count || 0) - Number(a.track_count || 0)));
+
+      let entries = [];
+      if (playedArtists.length > 0) {
+        if (el.homeTopArtistsSub) el.homeTopArtistsSub.textContent = "Ordenados por reproducciones locales";
+        entries = playedArtists.slice(0, 6).map((a) => {
+          const meta = artistMetaByKey.get(String(a.artist_name || "").trim().toLowerCase());
+          return {
+            name: a.artist_name,
+            count: Number(a.track_count || (meta ? meta.count : 0)),
+            playCount: Number(a.play_count || 0),
+            coverUrl: meta ? meta.coverUrl : null,
+          };
+        });
+      } else {
+        if (el.homeTopArtistsSub) el.homeTopArtistsSub.textContent = "Por cantidad de pistas en tu biblioteca";
+        if (!state.libArtistsIndex.length) rebuildArtistsIndex();
+        entries = [...state.libArtistsIndex]
+          .sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name))
+          .slice(0, 6)
+          .map((a) => ({
+            name: a.name,
+            count: a.count,
+            playCount: 0,
+            coverUrl: a.coverUrl,
+          }));
+      }
+
+      if (!entries.length) {
+        el.homeTopArtistsGrid.innerHTML = `<div class="lyrics-empty"><p>Escanea tu carpeta de música para ver tus artistas destacados.</p></div>`;
+      } else {
+        for (const art of entries) {
+          const card = document.createElement("button");
+          card.type = "button";
+          card.className = "home-artist-card";
+          const avatarHtml = art.coverUrl
+            ? `<img class="home-artist-avatar" src="${art.coverUrl}" alt="" loading="lazy" />`
+            : `<div class="home-artist-avatar">🎤</div>`;
+          const statTxt = art.playCount > 0
+            ? `${art.playCount} reprod. · ${art.count} pista${art.count === 1 ? "" : "s"}`
+            : `${art.count} pista${art.count === 1 ? "" : "s"}`;
+          card.innerHTML = `
+            ${avatarHtml}
+            <div class="home-artist-meta">
+              <div class="home-artist-name">${escapeHtml(art.name)}</div>
+              <div class="home-artist-stat">${escapeHtml(statTxt)}</div>
+            </div>
+          `;
+          card.addEventListener("click", () => openLibraryArtist(art));
+          el.homeTopArtistsGrid.appendChild(card);
+        }
+      }
+    }
+
+    if (el.homeAlbumsGrid) {
+      el.homeAlbumsGrid.innerHTML = "";
+      const sortedAlbums = [...state.albums].sort((a, b) => {
+        const yDiff = Number(b.release_year || 0) - Number(a.release_year || 0);
+        if (yDiff !== 0) return yDiff;
+        return Number(b.playable_track_count || 0) - Number(a.playable_track_count || 0);
+      }).slice(0, 12);
+
+      if (!sortedAlbums.length) {
+        el.homeAlbumsGrid.innerHTML = `<div class="lyrics-empty"><p>No hay álbumes con pistas reproducibles.</p></div>`;
+      } else {
+        for (const alb of sortedAlbums) {
+          const card = document.createElement("div");
+          card.className = "home-album-card";
+          card.setAttribute("role", "button");
+          card.setAttribute("tabindex", "0");
+          const coverHtml = alb.palette?.url
+            ? `<img class="home-album-cover" src="${alb.palette.url}" alt="" loading="lazy" />`
+            : `<div class="home-album-fallback">💿</div>`;
+          card.innerHTML = `
+            <div class="home-album-cover-wrap">
+              ${coverHtml}
+              <button type="button" class="home-card-play-btn" title="Reproducir ${escapeHtml(alb.album_title)}" aria-label="Reproducir ${escapeHtml(alb.album_title)}">▶</button>
+            </div>
+            <div class="home-album-title">${escapeHtml(alb.album_title)}</div>
+            <div class="home-album-sub">${escapeHtml(alb.primary_artist)} · ${alb.playable_track_count} pistas</div>
+          `;
+          const quickBtn = card.querySelector(".home-card-play-btn");
+          if (quickBtn) {
+            quickBtn.addEventListener("click", (evt) => {
+              evt.stopPropagation();
+              playAlbumQuick(alb);
+            });
+          }
+          card.addEventListener("click", () => openLibraryAlbum(alb));
+          card.addEventListener("keydown", (evt) => {
+            if (evt.key === "Enter" || evt.key === " ") {
+              evt.preventDefault();
+              openLibraryAlbum(alb);
+            }
+          });
+          el.homeAlbumsGrid.appendChild(card);
+        }
+      }
+    }
+
+    if (el.homeSetlistsSection && el.homeSetlistsGrid) {
+      const hasSets = Array.isArray(state.libSets) && state.libSets.length > 0;
+      el.homeSetlistsSection.classList.toggle("hidden", !hasSets);
+      el.homeSetlistsGrid.innerHTML = "";
+      if (hasSets) {
+        for (const s of state.libSets) {
+          const card = document.createElement("button");
+          card.type = "button";
+          card.className = "home-setlist-card";
+          const cnt = Number(s.item_count ?? 0);
+          card.innerHTML = `
+            <div class="lib-sidebar-thumb">🎛</div>
+            <div class="lib-meta">
+              <div class="lib-title">${escapeHtml(s.name)}</div>
+              <div class="lib-sub">Setlist · ${cnt} pista${cnt === 1 ? "" : "s"}</div>
+            </div>
+          `;
+          card.addEventListener("click", () => openLibrarySetlist(s.set_id));
+          el.homeSetlistsGrid.appendChild(card);
+        }
+      }
+    }
+  }
+
+  async function playAlbumQuick(alb) {
+    if (!alb || !alb.album_id) return;
+    try {
+      const res = await fetch(`/api/library?album_id=${encodeURIComponent(alb.album_id)}&playable_only=true&limit=300&sort=artist_album`, {
+        cache: "no-store",
+      });
+      const data = res.ok ? await res.json() : { items: [] };
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (!items.length) return;
+      if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.isOpen === "function" && window.DJUTA_MIX_STUDIO.isOpen()) {
+        window.DJUTA_MIX_STUDIO.close({ skipViewRestore: true });
+      }
+      state.tracks = items;
+      state.tracksTotal = items.length;
+      state.tracksHasMore = false;
+      state.queueOverriddenByEntity = true;
+      await loadTrackByIndex(0, true, "clickrow");
+    } catch (_) {}
+  }
+
+  function renderHomeCenter() {
+    if (!el.homeDashboard || !el.homeEntityView) return;
+    if (el.btnHomeOverview) {
+      el.btnHomeOverview.classList.toggle("is-active", state.homeCenterMode === "overview");
+    }
+    if (el.btnLibAllTracks) {
+      el.btnLibAllTracks.classList.toggle("is-active", state.activeMainView === "library");
+    }
+
+    const isEntity = state.homeCenterMode !== "overview" && Boolean(state.libSelectedEntity);
+    el.homeDashboard.classList.toggle("hidden", isEntity);
+    el.homeEntityView.classList.toggle("hidden", !isEntity);
+
+    if (!isEntity) {
+      renderHomeDashboard();
+      return;
+    }
+
+    const ent = state.libSelectedEntity;
+    if (el.libEntityType) el.libEntityType.textContent = ent.type || "COLECCIÓN";
+    if (el.libEntityTitle) el.libEntityTitle.textContent = ent.title || "—";
+    if (el.libEntitySub) el.libEntitySub.textContent = ent.sub || `${state.libEntityTracks.length} pistas`;
+    if (el.libEntityCover && el.libEntityCoverFallback) {
+      if (ent.coverUrl) {
+        el.libEntityCover.src = ent.coverUrl;
+        el.libEntityCover.classList.remove("hidden");
+        el.libEntityCoverFallback.classList.add("hidden");
+      } else {
+        el.libEntityCover.classList.add("hidden");
+        el.libEntityCoverFallback.textContent = ent.fallbackIcon || "💿";
+        el.libEntityCoverFallback.classList.remove("hidden");
+      }
+    }
+    if (el.btnLibPlayEntity) {
+      el.btnLibPlayEntity.disabled = state.libEntityTracks.length === 0;
+    }
+    if (el.btnLibOpenMixStudio) {
+      el.btnLibOpenMixStudio.classList.toggle("hidden", state.homeCenterMode !== "setlist");
+    }
+
+    if (!el.homeEntityList) return;
+    el.homeEntityList.innerHTML = "";
+    if (!state.libEntityTracks.length) {
+      const emptyMsg = state.homeCenterMode === "setlist"
+        ? "Este setlist aún no tiene pistas. Ábrelo en Mix Studio para añadir canciones."
+        : "No hay pistas disponibles en esta selección.";
+      el.homeEntityList.innerHTML = `<div class="lyrics-empty"><p>${escapeHtml(emptyMsg)}</p></div>`;
+      return;
+    }
+
+    state.libEntityTracks.forEach((t, idx) => {
+      const row = buildTrackRowElement(t, idx, {
+        allowSelect: false,
+        showOrderNumber: true,
+        onPlay: () => playTrackFromEntityList(idx),
+      });
+      el.homeEntityList.appendChild(row);
+    });
+  }
+
+  function switchToHomeOverview() {
+    state.homeCenterMode = "overview";
     state.libCenterMode = "all";
     state.libSelectedEntity = null;
+    if (state.activeMainView !== "home") {
+      setActiveMainView("home");
+      return;
+    }
+    renderLibrarySidebar();
+    renderHomeCenter();
+  }
+
+  async function switchToAllTracksView() {
+    state.libCenterMode = "all";
     state.drawerTab = "tracks";
     if (state.selectedAlbumId !== null) {
       state.selectedAlbumId = null;
     }
-    renderLibrarySidebar();
+    setActiveMainView("library");
     await refreshCatalog({ append: false });
   }
 
@@ -2351,6 +2668,7 @@
       });
       const data = res.ok ? await res.json() : { items: [] };
       const items = Array.isArray(data.items) ? data.items : [];
+      state.homeCenterMode = "album";
       state.libCenterMode = "album";
       state.libEntityTracks = items;
       state.libSelectedEntity = {
@@ -2362,8 +2680,13 @@
         fallbackIcon: "💿",
         setId: null,
       };
+      if (state.activeMainView !== "home") {
+        state.activeMainView = "home";
+        state.lastExploreView = "home";
+        syncTopNavTabs();
+      }
       renderLibrarySidebar();
-      renderDrawerList();
+      renderHomeCenter();
     } catch (_) {}
   }
 
@@ -2384,6 +2707,7 @@
         return false;
       });
       const items = exactItems.length ? exactItems : rawItems;
+      state.homeCenterMode = "artist";
       state.libCenterMode = "artist";
       state.libEntityTracks = items;
       state.libSelectedEntity = {
@@ -2395,8 +2719,13 @@
         fallbackIcon: "🎤",
         setId: null,
       };
+      if (state.activeMainView !== "home") {
+        state.activeMainView = "home";
+        state.lastExploreView = "home";
+        syncTopNavTabs();
+      }
       renderLibrarySidebar();
-      renderDrawerList();
+      renderHomeCenter();
     } catch (_) {}
   }
 
@@ -2410,6 +2739,7 @@
       const avgTxt = detail.items && detail.items.length > 1
         ? ` · Compatibilidad media ${Number(detail.average_score || 0).toFixed(1)}/100`
         : "";
+      state.homeCenterMode = "setlist";
       state.libCenterMode = "setlist";
       state.libEntityTracks = orderedTracks;
       state.libSelectedEntity = {
@@ -2421,8 +2751,13 @@
         coverUrl: (orderedTracks[0] && orderedTracks[0].palette && orderedTracks[0].palette.url) || null,
         fallbackIcon: "🎛",
       };
+      if (state.activeMainView !== "home") {
+        state.activeMainView = "home";
+        state.lastExploreView = "home";
+        syncTopNavTabs();
+      }
       renderLibrarySidebar();
-      renderDrawerList();
+      renderHomeCenter();
     } catch (_) {}
   }
 
@@ -2433,6 +2768,7 @@
       });
       const data = res.ok ? await res.json() : { items: [] };
       const items = Array.isArray(data.items) ? data.items : [];
+      state.homeCenterMode = "favorites";
       state.libCenterMode = "favorites";
       state.libEntityTracks = items;
       state.libSelectedEntity = {
@@ -2444,19 +2780,25 @@
         coverUrl: (items[0] && items[0].palette && items[0].palette.url) || null,
         fallbackIcon: "♥",
       };
+      if (state.activeMainView !== "home") {
+        state.activeMainView = "home";
+        state.lastExploreView = "home";
+        syncTopNavTabs();
+      }
       renderLibrarySidebar();
-      renderDrawerList();
+      renderHomeCenter();
     } catch (_) {}
   }
 
   function playTrackFromEntityList(idx) {
     if (!state.libEntityTracks.length || idx < 0 || idx >= state.libEntityTracks.length) return;
     if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.isOpen === "function" && window.DJUTA_MIX_STUDIO.isOpen()) {
-      window.DJUTA_MIX_STUDIO.close();
+      window.DJUTA_MIX_STUDIO.close({ skipViewRestore: true });
     }
     state.tracks = [...state.libEntityTracks];
     state.tracksTotal = state.tracks.length;
     state.tracksHasMore = false;
+    state.queueOverriddenByEntity = true;
     loadTrackByIndex(idx, true, "clickrow");
   }
 
@@ -2607,61 +2949,8 @@
   }
 
   function renderDrawerList() {
+    if (!el.drawerList) return;
     el.drawerList.innerHTML = "";
-    const isEntityMode = state.libCenterMode !== "all" && Boolean(state.libSelectedEntity);
-
-    if (el.libEntityHero) {
-      el.libEntityHero.classList.toggle("hidden", !isEntityMode);
-    }
-    if (el.libAllToolbar) {
-      el.libAllToolbar.classList.toggle("hidden", isEntityMode);
-    }
-    if (el.libCenterFooter) {
-      el.libCenterFooter.classList.toggle("hidden", isEntityMode);
-    }
-
-    if (isEntityMode) {
-      const ent = state.libSelectedEntity;
-      if (el.batchGenreBar) el.batchGenreBar.classList.add("hidden");
-      if (el.libEntityType) el.libEntityType.textContent = ent.type || "COLECCIÓN";
-      if (el.libEntityTitle) el.libEntityTitle.textContent = ent.title || "—";
-      if (el.libEntitySub) el.libEntitySub.textContent = ent.sub || `${state.libEntityTracks.length} pistas`;
-      if (el.libEntityCover && el.libEntityCoverFallback) {
-        if (ent.coverUrl) {
-          el.libEntityCover.src = ent.coverUrl;
-          el.libEntityCover.classList.remove("hidden");
-          el.libEntityCoverFallback.classList.add("hidden");
-        } else {
-          el.libEntityCover.classList.add("hidden");
-          el.libEntityCoverFallback.textContent = ent.fallbackIcon || "💿";
-          el.libEntityCoverFallback.classList.remove("hidden");
-        }
-      }
-      if (el.btnLibPlayEntity) {
-        el.btnLibPlayEntity.disabled = state.libEntityTracks.length === 0;
-      }
-      if (el.btnLibOpenMixStudio) {
-        el.btnLibOpenMixStudio.classList.toggle("hidden", state.libCenterMode !== "setlist");
-      }
-
-      if (!state.libEntityTracks.length) {
-        const emptyMsg = state.libCenterMode === "setlist"
-          ? "Este setlist aún no tiene pistas. Ábrelo en Mix Studio para añadir canciones."
-          : "No hay pistas disponibles en esta selección.";
-        el.drawerList.innerHTML = `<div class="lyrics-empty"><p>${escapeHtml(emptyMsg)}</p></div>`;
-        return;
-      }
-
-      state.libEntityTracks.forEach((t, idx) => {
-        const row = buildTrackRowElement(t, idx, {
-          allowSelect: false,
-          showOrderNumber: true,
-          onPlay: () => playTrackFromEntityList(idx),
-        });
-        el.drawerList.appendChild(row);
-      });
-      return;
-    }
 
     if (el.btnClearFilters) {
       el.btnClearFilters.classList.toggle("hidden", !hasActiveLibraryFilters());
@@ -2717,10 +3006,9 @@
         showOrderNumber: false,
         onPlay: () => {
           if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.isOpen === "function" && window.DJUTA_MIX_STUDIO.isOpen()) {
-            window.DJUTA_MIX_STUDIO.close();
+            window.DJUTA_MIX_STUDIO.close({ skipViewRestore: true });
           }
           loadTrackByIndex(idx, true, "clickrow");
-          syncTopNavTabs();
         },
       });
       el.drawerList.appendChild(row);
@@ -2826,6 +3114,7 @@
     renderGenreChips();
     renderLibrarySidebar();
     renderDrawerList();
+    renderHomeDashboard();
     if (state.quickQueueOpen) {
       renderQuickQueueList(false);
     }
@@ -3033,7 +3322,12 @@
       loadGenres(),
       refreshCatalog({ append: false }),
       loadLibrarySidebarData(),
+      loadHomeWrappedArtists(),
     ]);
+    renderHomeCenter();
+    renderLibraryNowPlaying(getCurrentTrack());
+    renderLibraryLyricsPreview();
+    renderLibraryNextPreview();
     startHealthMonitor();
   }
 
@@ -3472,6 +3766,12 @@
 
   el.btnFullscreen.addEventListener("click", toggleFullscreen);
 
+  if (el.btnHome) {
+    el.btnHome.addEventListener("click", () => {
+      setActiveMainView("home");
+    });
+  }
+
   if (el.btnPlayer) {
     el.btnPlayer.addEventListener("click", () => {
       setActiveMainView("player");
@@ -3480,8 +3780,11 @@
 
   if (el.btnExpandPlayer) {
     el.btnExpandPlayer.addEventListener("click", () => {
-      const libOpen = Boolean(el.libraryDrawer && !el.libraryDrawer.classList.contains("hidden"));
-      setActiveMainView(libOpen ? "player" : "library");
+      if (state.activeMainView === "player") {
+        setActiveMainView(state.lastExploreView || "home");
+      } else {
+        setActiveMainView("player");
+      }
     });
   }
 
@@ -3549,14 +3852,19 @@
     });
   }
 
+  if (el.btnHomeOverview) {
+    el.btnHomeOverview.addEventListener("click", () => {
+      switchToHomeOverview();
+    });
+  }
   if (el.btnLibAllTracks) {
     el.btnLibAllTracks.addEventListener("click", () => {
-      switchToAllTracksView();
+      setActiveMainView("library");
     });
   }
   if (el.btnLibBackAll) {
     el.btnLibBackAll.addEventListener("click", () => {
-      switchToAllTracksView();
+      switchToHomeOverview();
     });
   }
   if (el.libQuickFilters) {
@@ -3590,17 +3898,21 @@
   if (el.btnHideNowPlaying) {
     el.btnHideNowPlaying.addEventListener("click", () => {
       state.libNowPlayingCollapsed = true;
-      if (el.libraryDrawer) {
-        el.libraryDrawer.classList.remove("force-np-open");
-        el.libraryDrawer.classList.add("is-np-collapsed");
+      for (const node of [el.homeView, el.libraryDrawer]) {
+        if (node) {
+          node.classList.remove("force-np-open");
+          node.classList.add("is-np-collapsed");
+        }
       }
     });
   }
   const handleShowNowPlaying = () => {
     state.libNowPlayingCollapsed = false;
-    if (el.libraryDrawer) {
-      el.libraryDrawer.classList.remove("is-np-collapsed");
-      el.libraryDrawer.classList.add("force-np-open");
+    for (const node of [el.homeView, el.libraryDrawer]) {
+      if (node) {
+        node.classList.remove("is-np-collapsed");
+        node.classList.add("force-np-open");
+      }
     }
   };
   if (el.btnShowNowPlaying) el.btnShowNowPlaying.addEventListener("click", handleShowNowPlaying);
@@ -3729,6 +4041,7 @@
           } else {
             renderDrawerList();
           }
+          renderHomeCenter();
           if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.refreshCatalog === "function") {
             window.DJUTA_MIX_STUDIO.refreshCatalog();
           }
@@ -3857,8 +4170,12 @@
         syncTopNavTabs();
         return;
       }
-      if (el.libraryDrawer && !el.libraryDrawer.classList.contains("hidden")) {
-        setActiveMainView("player");
+      if (state.activeMainView === "home" && state.homeCenterMode !== "overview") {
+        switchToHomeOverview();
+        return;
+      }
+      if (state.activeMainView === "library") {
+        setActiveMainView("home");
         return;
       }
       syncTopNavTabs();
@@ -3911,6 +4228,7 @@
     closeQuickQueue() {
       setQuickQueueOpen(false);
     },
+    setActiveMainView,
     syncTopNavTabs,
   };
 

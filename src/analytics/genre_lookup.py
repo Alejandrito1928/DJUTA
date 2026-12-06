@@ -24,10 +24,24 @@ from src.importers.catalog_resolver import canonicalize_title
 
 USER_AGENT = "DJUTA/1.0 (local-first)"
 DEFAULT_TIMEOUT_S = 7.0
-MUSICBRAINZ_MIN_INTERVAL_S = 1.05
+MUSICBRAINZ_MIN_INTERVAL_S = 1.15
+ITUNES_MIN_INTERVAL_S = 0.85
+TRANSIENT_RETRY_BACKOFF_S = 1.25
 MUSICBRAINZ_RECORDING_URL = "https://musicbrainz.org/ws/2/recording/"
 MUSICBRAINZ_ARTIST_URL = "https://musicbrainz.org/ws/2/artist/"
 ITUNES_SEARCH_URL = "https://itunes.apple.com/search"
+
+_TRANSIENT_ERROR_TOKENS: tuple[str, ...] = (
+    "429",
+    "503",
+    "502",
+    "504",
+    "timeout",
+    "timed out",
+    "rate limit",
+    "temporarily",
+    "connection reset",
+)
 
 _FEAT_PARENS_RE = re.compile(
     r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with|prod\.?|official.*|audio|lyric.*|video)\b[^\)\]]*[\)\]]",
@@ -75,6 +89,38 @@ class _RateLimiter:
             if remaining > 0.0:
                 self._sleep_fn(remaining)
         self._last_call_ts = self._clock_fn()
+
+
+def _is_transient_network_error(message: str) -> bool:
+    low = str(message or "").lower()
+    return any(tok in low for tok in _TRANSIENT_ERROR_TOKENS)
+
+
+def _fetch_json_with_retry(
+    url: str,
+    *,
+    http_get_json: HttpGetJsonFn,
+    rate_limiter: _RateLimiter | None,
+    sleep_fn: Callable[[float], None],
+    timeout_s: float,
+    max_retries: int = 1,
+    retry_backoff_s: float = TRANSIENT_RETRY_BACKOFF_S,
+) -> dict[str, Any]:
+    attempts = 1 + max(0, int(max_retries))
+    for attempt in range(attempts):
+        if rate_limiter is not None:
+            rate_limiter.wait()
+        try:
+            return http_get_json(url, headers={"User-Agent": USER_AGENT}, timeout_s=timeout_s)
+        except LookupNetworkError as exc:
+            is_last = attempt >= attempts - 1
+            if is_last or not _is_transient_network_error(str(exc)):
+                raise
+            if retry_backoff_s > 0.0:
+                sleep_fn(float(retry_backoff_s))
+            if rate_limiter is not None:
+                rate_limiter._last_call_ts = rate_limiter._clock_fn()
+    raise LookupNetworkError("Error de red inesperado tras reintentos")
 
 
 def default_http_get_json(
@@ -192,11 +238,16 @@ def lookup_musicbrainz_genres(
     title: str,
     artist: str,
     *,
+    language: str | None = None,
     http_get_json: HttpGetJsonFn = default_http_get_json,
     rate_limiter: _RateLimiter | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    max_retries: int = 1,
+    retry_backoff_s: float = TRANSIENT_RETRY_BACKOFF_S,
 ) -> tuple[list[str], list[str], str | None]:
     """Consulta MusicBrainz API v2 (recording + apoyo artist) respetando ~1 req/s."""
+    effective_sleep = sleep_fn if sleep_fn is not None else time.sleep
     clean_title = _clean_query_title(title)
     clean_artist = _clean_query_artist(artist)
     if not clean_title:
@@ -210,11 +261,16 @@ def lookup_musicbrainz_genres(
     params = urllib.parse.urlencode({"query": lucene_query, "fmt": "json", "limit": "5"})
     url = f"{MUSICBRAINZ_RECORDING_URL}?{params}"
 
-    if rate_limiter is not None:
-        rate_limiter.wait()
-
     try:
-        payload = http_get_json(url, headers={"User-Agent": USER_AGENT}, timeout_s=timeout_s)
+        payload = _fetch_json_with_retry(
+            url,
+            http_get_json=http_get_json,
+            rate_limiter=rate_limiter,
+            sleep_fn=effective_sleep,
+            timeout_s=timeout_s,
+            max_retries=max_retries,
+            retry_backoff_s=retry_backoff_s,
+        )
     except LookupNetworkError as exc:
         return [], [], str(exc)
     except Exception as exc:
@@ -245,7 +301,7 @@ def lookup_musicbrainz_genres(
     for _, rec in ranked[:3]:
         rec_tags = _sort_mb_tags(rec.get("tags"))
         raw_collected.extend(rec_tags)
-        mapped = map_external_tags_to_djuta_genres(rec_tags)
+        mapped = map_external_tags_to_djuta_genres(rec_tags, language=language)
         if mapped:
             return mapped, raw_collected, None
 
@@ -253,21 +309,25 @@ def lookup_musicbrainz_genres(
     _, artist_ids, embedded_artist_tags = _extract_mb_artist_credits(ranked[0][1])
     if embedded_artist_tags:
         raw_collected.extend(embedded_artist_tags)
-        mapped_emb = map_external_tags_to_djuta_genres(embedded_artist_tags)
+        mapped_emb = map_external_tags_to_djuta_genres(embedded_artist_tags, language=language)
         if mapped_emb:
             return mapped_emb, raw_collected, None
 
     if artist_ids:
         artist_url = f"{MUSICBRAINZ_ARTIST_URL}{urllib.parse.quote(artist_ids[0])}?inc=tags&fmt=json"
-        if rate_limiter is not None:
-            rate_limiter.wait()
         try:
-            art_payload = http_get_json(
-                artist_url, headers={"User-Agent": USER_AGENT}, timeout_s=timeout_s
+            art_payload = _fetch_json_with_retry(
+                artist_url,
+                http_get_json=http_get_json,
+                rate_limiter=rate_limiter,
+                sleep_fn=effective_sleep,
+                timeout_s=timeout_s,
+                max_retries=max_retries,
+                retry_backoff_s=retry_backoff_s,
             )
             art_tags = _sort_mb_tags(art_payload.get("tags"))
             raw_collected.extend(art_tags)
-            mapped_art = map_external_tags_to_djuta_genres(art_tags)
+            mapped_art = map_external_tags_to_djuta_genres(art_tags, language=language)
             if mapped_art:
                 return mapped_art, raw_collected, None
         except LookupNetworkError as exc:
@@ -282,10 +342,16 @@ def lookup_itunes_genres(
     title: str,
     artist: str,
     *,
+    language: str | None = None,
     http_get_json: HttpGetJsonFn = default_http_get_json,
+    rate_limiter: _RateLimiter | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    max_retries: int = 1,
+    retry_backoff_s: float = TRANSIENT_RETRY_BACKOFF_S,
 ) -> tuple[list[str], list[str], str | None]:
     """Respaldo abierto con iTunes Search API (sin API key) leyendo primaryGenreName."""
+    effective_sleep = sleep_fn if sleep_fn is not None else time.sleep
     clean_title = _clean_query_title(title)
     clean_artist = _clean_query_artist(artist)
     term_parts = [p for p in (clean_artist, clean_title) if p and p.lower() != "unknown artist"]
@@ -298,7 +364,15 @@ def lookup_itunes_genres(
     url = f"{ITUNES_SEARCH_URL}?{params}"
 
     try:
-        payload = http_get_json(url, headers={"User-Agent": USER_AGENT}, timeout_s=timeout_s)
+        payload = _fetch_json_with_retry(
+            url,
+            http_get_json=http_get_json,
+            rate_limiter=rate_limiter,
+            sleep_fn=effective_sleep,
+            timeout_s=timeout_s,
+            max_retries=max_retries,
+            retry_backoff_s=retry_backoff_s,
+        )
     except LookupNetworkError as exc:
         return [], [], str(exc)
     except Exception as exc:
@@ -332,7 +406,7 @@ def lookup_itunes_genres(
     if not raw_genres and ranked[0][1].get("primaryGenreName"):
         raw_genres.append(str(ranked[0][1]["primaryGenreName"]).strip())
 
-    mapped = map_external_tags_to_djuta_genres(raw_genres)
+    mapped = map_external_tags_to_djuta_genres(raw_genres, language=language)
     return mapped, raw_genres, None
 
 
@@ -340,21 +414,31 @@ def lookup_genres_for_track(
     title: str,
     artist: str,
     *,
+    language: str | None = None,
     http_get_json: HttpGetJsonFn | None = None,
     rate_limiter: _RateLimiter | None = None,
-    sleep_fn: Callable[[float], None] = time.sleep,
+    itunes_rate_limiter: _RateLimiter | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    max_retries: int = 1,
+    retry_backoff_s: float = TRANSIENT_RETRY_BACKOFF_S,
 ) -> GenreLookupOutcome:
     """Busca géneros en MusicBrainz y hace fallback a iTunes Search sin lanzar errores de red."""
+    effective_sleep = sleep_fn if sleep_fn is not None else time.sleep
     fetcher = http_get_json or default_http_get_json
-    limiter = rate_limiter or _RateLimiter(MUSICBRAINZ_MIN_INTERVAL_S, sleep_fn=sleep_fn)
+    limiter = rate_limiter or _RateLimiter(MUSICBRAINZ_MIN_INTERVAL_S, sleep_fn=effective_sleep)
+    it_limiter = itunes_rate_limiter or _RateLimiter(ITUNES_MIN_INTERVAL_S, sleep_fn=effective_sleep)
 
     mb_genres, mb_raw, mb_err = lookup_musicbrainz_genres(
         title,
         artist,
+        language=language,
         http_get_json=fetcher,
         rate_limiter=limiter,
+        sleep_fn=effective_sleep,
         timeout_s=timeout_s,
+        max_retries=max_retries,
+        retry_backoff_s=retry_backoff_s,
     )
     if mb_genres:
         return GenreLookupOutcome(
@@ -367,8 +451,13 @@ def lookup_genres_for_track(
     it_genres, it_raw, it_err = lookup_itunes_genres(
         title,
         artist,
+        language=language,
         http_get_json=fetcher,
+        rate_limiter=it_limiter,
+        sleep_fn=effective_sleep,
         timeout_s=timeout_s,
+        max_retries=max_retries,
+        retry_backoff_s=retry_backoff_s,
     )
     combined_raw = tuple(dict.fromkeys([*mb_raw, *it_raw]))
     if it_genres:
@@ -395,14 +484,19 @@ def auto_tag_tracks_genres(
     only_untagged: bool | None = None,
     limit: int | None = None,
     http_get_json: HttpGetJsonFn | None = None,
-    sleep_fn: Callable[[float], None] = time.sleep,
+    sleep_fn: Callable[[float], None] | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
+    mb_min_interval_s: float = MUSICBRAINZ_MIN_INTERVAL_S,
+    itunes_min_interval_s: float = ITUNES_MIN_INTERVAL_S,
+    retry_backoff_s: float = TRANSIENT_RETRY_BACKOFF_S,
+    max_retries: int = 1,
 ) -> dict[str, Any]:
     """Auto-etiqueta pistas bajo demanda vía MusicBrainz + iTunes sin sobrescribir etiquetas manuales."""
     with con:
         ensure_macro_genres_seeded(con)
         ensure_base_genres_seeded(con)
 
+    effective_sleep = sleep_fn if sleep_fn is not None else time.sleep
     explicit_ids = sorted({int(tid) for tid in track_ids if int(tid) > 0}) if track_ids else []
     use_only_untagged = (len(explicit_ids) == 0) if only_untagged is None else bool(only_untagged)
 
@@ -431,6 +525,7 @@ def auto_tag_tracks_genres(
         SELECT
             t.track_id,
             t.canonical_title,
+            COALESCE(t.language, 'unknown') AS language,
             COALESCE((
                 SELECT ar.canonical_name
                 FROM track_artists ta
@@ -447,7 +542,8 @@ def auto_tag_tracks_genres(
         tuple(params),
     ).fetchall()
 
-    limiter = _RateLimiter(MUSICBRAINZ_MIN_INTERVAL_S, sleep_fn=sleep_fn)
+    mb_limiter = _RateLimiter(mb_min_interval_s, sleep_fn=effective_sleep)
+    itunes_limiter = _RateLimiter(itunes_min_interval_s, sleep_fn=effective_sleep)
     fetcher = http_get_json or default_http_get_json
 
     processed = 0
@@ -461,14 +557,19 @@ def auto_tag_tracks_genres(
         tid = int(row["track_id"])
         title = str(row["canonical_title"] or "")
         artist = str(row["primary_artist"] or "")
+        track_lang = str(row["language"] or "unknown")
 
         outcome = lookup_genres_for_track(
             title,
             artist,
+            language=track_lang,
             http_get_json=fetcher,
-            rate_limiter=limiter,
-            sleep_fn=sleep_fn,
+            rate_limiter=mb_limiter,
+            itunes_rate_limiter=itunes_limiter,
+            sleep_fn=effective_sleep,
             timeout_s=timeout_s,
+            max_retries=max_retries,
+            retry_backoff_s=retry_backoff_s,
         )
 
         if not outcome.genres:

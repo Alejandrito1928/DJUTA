@@ -201,6 +201,8 @@ BASE_GENRES: tuple[tuple[str, str, str], ...] = (
     ("salsa", "Salsa", "salsa_latina"),
     ("regueton", "Reguetón", "reggaeton_urbano"),
     ("latin-randb", "Latin R&B", "rnb_soul"),
+    ("randb-soul", "R&B / Soul", "rnb_soul"),
+    ("hip-hop-rap", "Hip-Hop / Rap", "pop_clasico"),
     ("funk-brasileno", "Funk Brasileño", "funk_br"),
     ("pop", "Pop", "pop_clasico"),
     ("clasicos", "Clásicos", "pop_clasico"),
@@ -253,6 +255,20 @@ _CANONICAL_GENRE_ALIASES: dict[str, str] = {
     "latin r&b": "Latin R&B",
     "latin rnb": "Latin R&B",
     "r&b latino": "Latin R&B",
+    "rnb latino": "Latin R&B",
+    "r&b / soul": "R&B / Soul",
+    "r&b/soul": "R&B / Soul",
+    "rnb / soul": "R&B / Soul",
+    "rnb/soul": "R&B / Soul",
+    "neo-soul": "Neo-Soul",
+    "neo soul": "Neo-Soul",
+    "hip-hop / rap": "Hip-Hop / Rap",
+    "hip-hop/rap": "Hip-Hop / Rap",
+    "hip hop / rap": "Hip-Hop / Rap",
+    "hip hop/rap": "Hip-Hop / Rap",
+    "hip-hop": "Hip-Hop / Rap",
+    "hip hop": "Hip-Hop / Rap",
+    "rap": "Hip-Hop / Rap",
     "funk brasileno": "Funk Brasileño",
     "funk brasileiro": "Funk Brasileño",
     "funk carioca": "Funk Brasileño",
@@ -436,6 +452,8 @@ _EXTERNAL_EXACT_TO_DJUTA: dict[str, str] = {
     "neoperreo": "Reguetón",
     "latin trap": "Reguetón",
     "trap latino": "Reguetón",
+    "latin hip hop": "Reguetón",
+    "latin hip-hop": "Reguetón",
     "malianteo": "Reguetón",
     "moombahton": "Reguetón",
     "musica urbana": "Reguetón",
@@ -453,17 +471,42 @@ _EXTERNAL_EXACT_TO_DJUTA: dict[str, str] = {
     "salsa y tropical": "Salsa",
     "latin r&b": "Latin R&B",
     "latin rnb": "Latin R&B",
-    "r&b": "Latin R&B",
-    "rnb": "Latin R&B",
-    "r&b/soul": "Latin R&B",
-    "r&b / soul": "Latin R&B",
-    "contemporary r&b": "Latin R&B",
-    "neo-soul": "Latin R&B",
-    "neo soul": "Latin R&B",
-    "soul": "Latin R&B",
-    "rhythm and blues": "Latin R&B",
-    "alternative r&b": "Latin R&B",
-    "urban contemporary": "Latin R&B",
+    "r&b latino": "Latin R&B",
+    "rnb latino": "Latin R&B",
+    "neo-soul": "Neo-Soul",
+    "neo soul": "Neo-Soul",
+    "r&b": "R&B / Soul",
+    "rnb": "R&B / Soul",
+    "r&b/soul": "R&B / Soul",
+    "r&b / soul": "R&B / Soul",
+    "rnb/soul": "R&B / Soul",
+    "rnb / soul": "R&B / Soul",
+    "contemporary r&b": "R&B / Soul",
+    "soul": "R&B / Soul",
+    "rhythm and blues": "R&B / Soul",
+    "alternative r&b": "R&B / Soul",
+    "urban contemporary": "R&B / Soul",
+    "quiet storm": "R&B / Soul",
+    "motown": "R&B / Soul",
+    "hip-hop/rap": "Hip-Hop / Rap",
+    "hip-hop / rap": "Hip-Hop / Rap",
+    "hip hop/rap": "Hip-Hop / Rap",
+    "hip hop / rap": "Hip-Hop / Rap",
+    "hip-hop": "Hip-Hop / Rap",
+    "hip hop": "Hip-Hop / Rap",
+    "hiphop": "Hip-Hop / Rap",
+    "rap": "Hip-Hop / Rap",
+    "alternative hip hop": "Hip-Hop / Rap",
+    "conscious hip hop": "Hip-Hop / Rap",
+    "west coast hip hop": "Hip-Hop / Rap",
+    "east coast hip hop": "Hip-Hop / Rap",
+    "jazz rap": "Hip-Hop / Rap",
+    "boom bap": "Hip-Hop / Rap",
+    "cloud rap": "Hip-Hop / Rap",
+    "pop rap": "Hip-Hop / Rap",
+    "melodic rap": "Hip-Hop / Rap",
+    "gangsta rap": "Hip-Hop / Rap",
+    "trap": "Hip-Hop / Rap",
     "funk carioca": "Funk Brasileño",
     "brazilian funk": "Funk Brasileño",
     "baile funk": "Funk Brasileño",
@@ -565,6 +608,8 @@ _EXTERNAL_KEYWORD_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "neoperreo",
             "latin trap",
             "trap latino",
+            "latin hip hop",
+            "latin hip-hop",
             "malianteo",
             "moombahton",
             "musica urbana",
@@ -592,17 +637,57 @@ _EXTERNAL_KEYWORD_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "latin r&b",
             "latin rnb",
+            "r&b latino",
+            "rnb latino",
+        ),
+    ),
+    (
+        "Neo-Soul",
+        (
+            "neo-soul",
+            "neo soul",
+        ),
+    ),
+    (
+        "R&B / Soul",
+        (
             "contemporary r&b",
             "alternative r&b",
             "r&b/soul",
             "r&b / soul",
+            "rnb/soul",
+            "rnb / soul",
             "rhythm and blues",
             "urban contemporary",
-            "neo-soul",
-            "neo soul",
+            "quiet storm",
+            "motown",
             "r&b",
             "rnb",
             "soul",
+        ),
+    ),
+    (
+        "Hip-Hop / Rap",
+        (
+            "hip-hop/rap",
+            "hip-hop / rap",
+            "hip hop/rap",
+            "hip hop / rap",
+            "alternative hip hop",
+            "conscious hip hop",
+            "west coast hip hop",
+            "east coast hip hop",
+            "jazz rap",
+            "boom bap",
+            "cloud rap",
+            "pop rap",
+            "melodic rap",
+            "gangsta rap",
+            "hip-hop",
+            "hip hop",
+            "hiphop",
+            "rap",
+            "trap",
         ),
     ),
     (
@@ -701,32 +786,58 @@ _EXTERNAL_VAGUE_TOKENS: frozenset[str] = _DIRTY_GENRE_TOKENS | frozenset(
 )
 
 
-def _match_external_tag(norm_tag: str) -> str | None:
+def _apply_rnb_language_policy(canonical: str, *, norm_tag: str, is_latin: bool) -> str:
+    if canonical == "Neo-Soul":
+        return "Latin R&B" if is_latin else "Neo-Soul"
+    if canonical == "R&B / Soul":
+        return "Latin R&B" if is_latin else "R&B / Soul"
+    if canonical == "Latin R&B":
+        if not is_latin and norm_tag not in ("latin r&b", "latin rnb", "r&b latino", "rnb latino"):
+            return "R&B / Soul"
+    return canonical
+
+
+def _match_external_tag(norm_tag: str, *, is_latin: bool = False) -> str | None:
     if not norm_tag or norm_tag in _EXTERNAL_VAGUE_TOKENS:
         return None
     direct = _EXTERNAL_EXACT_TO_DJUTA.get(norm_tag)
     if direct is not None:
-        return direct
+        return _apply_rnb_language_policy(direct, norm_tag=norm_tag, is_latin=is_latin)
     for canonical_name, keywords in _EXTERNAL_KEYWORD_RULES:
         for kw in keywords:
             if re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", norm_tag):
-                return canonical_name
+                return _apply_rnb_language_policy(canonical_name, norm_tag=norm_tag, is_latin=is_latin)
     return None
 
 
-def map_external_tags_to_djuta_genres(raw_tags: Iterable[str] | None) -> list[str]:
+def map_external_tags_to_djuta_genres(
+    raw_tags: Iterable[str] | None,
+    *,
+    language: str | None = None,
+) -> list[str]:
     """Mapea etiquetas externas (MusicBrainz/iTunes, EN/ES) a categorías limpias de DJUTA."""
     if raw_tags is None:
         return []
-    mapped: list[str] = []
-    seen: set[str] = set()
+    norm_parts: list[str] = []
     for raw in raw_tags:
         for part in split_raw_genres(str(raw or "")):
             norm = normalize_genre_text(part)
-            matched = _match_external_tag(norm)
-            if matched and matched not in seen:
-                seen.add(matched)
-                mapped.append(matched)
+            if norm:
+                norm_parts.append(norm)
+
+    norm_lang = str(language or "").strip().lower()
+    has_latin_tag = any("latin" in p for p in norm_parts)
+    is_latin = (norm_lang in ("es", "pt")) or (
+        has_latin_tag and norm_lang not in ("en", "ja", "instrumental")
+    )
+
+    mapped: list[str] = []
+    seen: set[str] = set()
+    for norm in norm_parts:
+        matched = _match_external_tag(norm, is_latin=is_latin)
+        if matched and matched not in seen:
+            seen.add(matched)
+            mapped.append(matched)
     return mapped
 
 

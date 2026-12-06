@@ -734,6 +734,21 @@
     }
   }
 
+  function syncDeckCanvasResolution(canvas, ctx) {
+    const rect = canvas.getBoundingClientRect();
+    const cssW = rect.width > 0 ? rect.width : (canvas.clientWidth || 480);
+    const cssH = rect.height > 0 ? rect.height : (canvas.clientHeight || 52);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetW = Math.max(1, Math.round(cssW * dpr));
+    const targetH = Math.max(1, Math.round(cssH * dpr));
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { w: cssW, h: cssH, dpr };
+  }
+
   function drawDeckWaveform(deckId) {
     const deck = mixState.decks[deckId];
     const canvas = deckId === "A" ? el.aWaveform : el.bWaveform;
@@ -741,8 +756,7 @@
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    const w = canvas.width;
-    const h = canvas.height;
+    const { w, h } = syncDeckCanvasResolution(canvas, ctx);
     ctx.clearRect(0, 0, w, h);
 
     ctx.fillStyle = "rgba(18, 13, 21, 0.85)";
@@ -1938,6 +1952,14 @@
     drawDeckWaveform("A");
     drawDeckWaveform("B");
     syncVisualEditor();
+    window.requestAnimationFrame(() => {
+      if (!mixState.open) return;
+      drawDeckWaveform("A");
+      drawDeckWaveform("B");
+      if (mixState.visualEditor) {
+        mixState.visualEditor.render();
+      }
+    });
     loadMixPresets();
     loadStudioCatalogData();
     loadTransitions();
@@ -1948,17 +1970,25 @@
     startWaveformLoopIfNeeded();
   }
 
-  function closeMixStudio() {
+  function closeMixStudio(options = {}) {
     mixState.open = false;
     pauseAll();
     el.mixView.classList.add("hidden");
-    if (el.stageGrid) el.stageGrid.classList.remove("hidden");
-    if (el.zoneControls) el.zoneControls.classList.remove("hidden");
     if (el.btnMixStudio) {
       el.btnMixStudio.classList.remove("is-active");
       el.btnMixStudio.setAttribute("aria-pressed", "false");
     }
-    if (window.DJUTA_PLAYER && typeof window.DJUTA_PLAYER.syncTopNavTabs === "function") {
+    if (!options || !options.skipViewRestore) {
+      if (window.DJUTA_PLAYER && typeof window.DJUTA_PLAYER.setActiveMainView === "function") {
+        window.DJUTA_PLAYER.setActiveMainView("player");
+      } else {
+        if (el.stageGrid) el.stageGrid.classList.remove("hidden");
+        if (el.zoneControls) el.zoneControls.classList.remove("hidden");
+        if (window.DJUTA_PLAYER && typeof window.DJUTA_PLAYER.syncTopNavTabs === "function") {
+          window.DJUTA_PLAYER.syncTopNavTabs();
+        }
+      }
+    } else if (window.DJUTA_PLAYER && typeof window.DJUTA_PLAYER.syncTopNavTabs === "function") {
       window.DJUTA_PLAYER.syncTopNavTabs();
     }
   }
@@ -2121,10 +2151,34 @@
   if (el.nudgeBHalfPlus) el.nudgeBHalfPlus.addEventListener("click", () => nudgeCuePoint("B", "half", 1));
   if (el.nudgeBBeatPlus) el.nudgeBBeatPlus.addEventListener("click", () => nudgeCuePoint("B", "beat", 1));
 
-  window.addEventListener("resize", () => {
-    if (mixState.open && mixState.visualEditor) {
-      mixState.visualEditor.render();
+  let deckRedrawTimer = null;
+  function scheduleDeckRedraw() {
+    if (!mixState.open) return;
+    if (deckRedrawTimer !== null) {
+      window.clearTimeout(deckRedrawTimer);
     }
+    deckRedrawTimer = window.setTimeout(() => {
+      deckRedrawTimer = null;
+      if (!mixState.open) return;
+      drawDeckWaveform("A");
+      drawDeckWaveform("B");
+      if (mixState.visualEditor) {
+        mixState.visualEditor.render();
+      }
+    }, 60);
+  }
+
+  if (typeof window.ResizeObserver === "function") {
+    const waveResizeObserver = new window.ResizeObserver(() => {
+      scheduleDeckRedraw();
+    });
+    if (el.aWaveform) waveResizeObserver.observe(el.aWaveform);
+    if (el.bWaveform) waveResizeObserver.observe(el.bWaveform);
+    if (el.visualCanvas) waveResizeObserver.observe(el.visualCanvas);
+  }
+
+  window.addEventListener("resize", () => {
+    scheduleDeckRedraw();
   });
 
   bindEqSlider(el.eqALow, el.eqALowVal, "A", "low");
