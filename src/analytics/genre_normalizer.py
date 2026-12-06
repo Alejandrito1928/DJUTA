@@ -195,6 +195,82 @@ MACRO_GENRE_RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
 _WHITESPACE_RE = re.compile(r"\s+")
 _SLUG_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
 _SPLIT_DELIM_RE = re.compile(r"\s*(?:;|//|/|\||,)\s*")
+_NUMERIC_TAG_RE = re.compile(r"^\(?\d+\)?$")
+
+BASE_GENRES: tuple[tuple[str, str, str], ...] = (
+    ("salsa", "Salsa", "salsa_latina"),
+    ("regueton", "Reguetón", "reggaeton_urbano"),
+    ("latin-randb", "Latin R&B", "rnb_soul"),
+    ("funk-brasileno", "Funk Brasileño", "funk_br"),
+    ("pop", "Pop", "pop_clasico"),
+    ("clasicos", "Clásicos", "pop_clasico"),
+    ("electronica", "Electrónica", "electronica"),
+    ("anime-ost", "Anime / OST", "jpop_citypop"),
+)
+
+_DIRTY_GENRE_TOKENS: frozenset[str] = frozenset(
+    {
+        "",
+        "-",
+        "--",
+        "none",
+        "null",
+        "n/a",
+        "na",
+        "unknown",
+        "unknown genre",
+        "desconocido",
+        "other",
+        "otro",
+        "otros",
+        "misc",
+        "miscellaneous",
+        "genre",
+        "genero",
+        "sin genero",
+        "untagged",
+        "music",
+        "musica",
+        "audio",
+        "default",
+        "various",
+        "various artists",
+        "mp3",
+        "flac",
+        "opus",
+        "wav",
+        "aac",
+        "podcast",
+        "general",
+    }
+)
+
+_CANONICAL_GENRE_ALIASES: dict[str, str] = {
+    "salsa": "Salsa",
+    "regueton": "Reguetón",
+    "reggaeton": "Reguetón",
+    "reggaeton latino": "Reguetón",
+    "latin r&b": "Latin R&B",
+    "latin rnb": "Latin R&B",
+    "r&b latino": "Latin R&B",
+    "funk brasileno": "Funk Brasileño",
+    "funk brasileiro": "Funk Brasileño",
+    "funk carioca": "Funk Brasileño",
+    "baile funk": "Funk Brasileño",
+    "funk br": "Funk Brasileño",
+    "brazilian funk": "Funk Brasileño",
+    "pop": "Pop",
+    "clasicos": "Clásicos",
+    "oldies": "Clásicos",
+    "electronica": "Electrónica",
+    "anime": "Anime / OST",
+    "ost": "Anime / OST",
+    "anime ost": "Anime / OST",
+    "anime / ost": "Anime / OST",
+    "anime/ost": "Anime / OST",
+    "anisong": "Anime / OST",
+    "soundtrack": "Anime / OST",
+}
 
 
 def normalize_genre_text(raw: str) -> str:
@@ -205,7 +281,7 @@ def normalize_genre_text(raw: str) -> str:
 
 
 def split_raw_genres(raw: str | Iterable[str] | None) -> list[str]:
-    """Separa cadenas multi-género sin romper etiquetas como 'R&B'."""
+    """Separa cadenas multi-género sin romper etiquetas como 'R&B' o 'Anime / OST'."""
     if raw is None:
         return []
     items = [raw] if isinstance(raw, str) else list(raw)
@@ -214,6 +290,13 @@ def split_raw_genres(raw: str | Iterable[str] | None) -> list[str]:
     for item in items:
         text = str(item or "").strip()
         if not text:
+            continue
+        if normalize_genre_text(text) in _CANONICAL_GENRE_ALIASES:
+            canonical = _CANONICAL_GENRE_ALIASES[normalize_genre_text(text)]
+            key = canonical.lower()
+            if key not in seen:
+                seen.add(key)
+                result.append(canonical)
             continue
         for part in _SPLIT_DELIM_RE.split(text):
             cleaned = _WHITESPACE_RE.sub(" ", part.strip())
@@ -224,6 +307,49 @@ def split_raw_genres(raw: str | Iterable[str] | None) -> list[str]:
                 seen.add(key)
                 result.append(cleaned)
     return result
+
+
+def clean_raw_genres(raw_genres: Iterable[str] | None) -> list[str]:
+    """Filtra basura ('Otro', 'Unknown', códigos numéricos) y normaliza etiquetas válidas."""
+    if raw_genres is None:
+        return []
+    cleaned_list: list[str] = []
+    seen_slugs: set[str] = set()
+
+    for item in raw_genres:
+        raw_txt = _WHITESPACE_RE.sub(" ", str(item or "").strip())
+        if not raw_txt:
+            continue
+        if len(raw_txt) < 2 or len(raw_txt) > 48:
+            continue
+        if "http://" in raw_txt.lower() or "https://" in raw_txt.lower():
+            continue
+        if _NUMERIC_TAG_RE.match(raw_txt):
+            continue
+
+        norm = normalize_genre_text(raw_txt)
+        if norm in _DIRTY_GENRE_TOKENS:
+            continue
+
+        canonical = _CANONICAL_GENRE_ALIASES.get(norm, raw_txt)
+        slug = slugify_genre(canonical)
+        if slug in ("unknown", "") or slug in seen_slugs:
+            continue
+        seen_slugs.add(slug)
+        cleaned_list.append(canonical)
+
+    return cleaned_list
+
+
+def ensure_base_genres_seeded(con: sqlite3.Connection) -> None:
+    """Garantiza que los géneros base útiles de DJUTA existan en la tabla genres."""
+    con.executemany(
+        """
+        INSERT OR IGNORE INTO genres (genre_slug, genre_name, macro_genre_slug)
+        VALUES (?, ?, ?);
+        """,
+        BASE_GENRES,
+    )
 
 
 def slugify_genre(raw: str) -> str:
@@ -308,27 +434,31 @@ def assign_track_genres(
     relative_posix_path: str = "",
     artist_name: str = "",
     track_title: str = "",
-) -> str:
-    """Guarda géneros crudos en genres/track_genres, asigna macro_genre_slug y etiqueta estudio."""
+) -> str | None:
+    """Guarda géneros válidos limpios en genres/track_genres y asigna macro_genre_slug sin forzar basura."""
     ensure_macro_genres_seeded(con)
+    ensure_base_genres_seeded(con)
 
-    for raw_g in raw_genres:
-        g_name = _WHITESPACE_RE.sub(" ", raw_g.strip())
-        if not g_name:
-            continue
+    valid_genres = clean_raw_genres(raw_genres)
+    for g_name in valid_genres:
         g_slug = slugify_genre(g_name)
         inferred_macro = _match_text_to_macro_genre(normalize_genre_text(g_name)) or "otro"
-        con.execute(
-            """
-            INSERT OR IGNORE INTO genres (genre_slug, genre_name, macro_genre_slug)
-            VALUES (?, ?, ?);
-            """,
-            (g_slug, g_name, inferred_macro),
-        )
         genre_row = con.execute(
-            "SELECT genre_id FROM genres WHERE genre_slug = ? LIMIT 1;",
-            (g_slug,),
+            "SELECT genre_id FROM genres WHERE genre_slug = ? OR lower(genre_name) = lower(?) LIMIT 1;",
+            (g_slug, g_name),
         ).fetchone()
+        if genre_row is None:
+            con.execute(
+                """
+                INSERT OR IGNORE INTO genres (genre_slug, genre_name, macro_genre_slug)
+                VALUES (?, ?, ?);
+                """,
+                (g_slug, g_name, inferred_macro),
+            )
+            genre_row = con.execute(
+                "SELECT genre_id FROM genres WHERE genre_slug = ? LIMIT 1;",
+                (g_slug,),
+            ).fetchone()
         if genre_row is not None:
             con.execute(
                 """
@@ -339,12 +469,16 @@ def assign_track_genres(
             )
 
     macro_slug = classify_macro_genre(
-        raw_genres,
+        valid_genres,
         relative_posix_path=relative_posix_path,
         artist_name=artist_name,
         track_title=track_title,
         con=con,
     )
+
+    persisted_macro: str | None = macro_slug
+    if macro_slug == "otro" and not valid_genres:
+        persisted_macro = None
 
     con.execute(
         """
@@ -352,8 +486,11 @@ def assign_track_genres(
         SET macro_genre_slug = ?
         WHERE track_id = ?;
         """,
-        (macro_slug, track_id),
+        (persisted_macro, track_id),
     )
+
+    if persisted_macro is None:
+        return None
 
     mg_row = con.execute(
         """
@@ -362,7 +499,7 @@ def assign_track_genres(
         WHERE macro_genre_slug = ?
         LIMIT 1;
         """,
-        (macro_slug,),
+        (persisted_macro,),
     ).fetchone()
 
     if mg_row is not None and int(mg_row["is_study_background"]) == 1:
@@ -371,11 +508,11 @@ def assign_track_genres(
             INSERT OR IGNORE INTO tags (tag_slug, tag_name, tag_category, exclude_from_wrapped)
             VALUES (?, ?, 'study_filter', 1);
             """,
-            (macro_slug, str(mg_row["display_name"])),
+            (persisted_macro, str(mg_row["display_name"])),
         )
         tag_row = con.execute(
             "SELECT tag_id FROM tags WHERE tag_slug = ? LIMIT 1;",
-            (macro_slug,),
+            (persisted_macro,),
         ).fetchone()
         if tag_row is not None:
             con.execute(
@@ -386,4 +523,4 @@ def assign_track_genres(
                 (track_id, int(tag_row[0])),
             )
 
-    return macro_slug
+    return persisted_macro

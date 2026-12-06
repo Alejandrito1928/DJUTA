@@ -17,6 +17,11 @@ from scipy import signal
 ANALYZER_VERSION = "scipy-ks-v1"
 TARGET_SR = 22050
 MAX_ANALYSIS_SECONDS = 180.0
+TARGET_LUFS = -18.0
+TRUE_PEAK_CEILING_DBFS = -1.0
+LOUDNESS_METHOD_LUFS18 = "lufs-18"
+LOUDNESS_MIN_GAIN_DB = -24.0
+LOUDNESS_MAX_GAIN_DB = 12.0
 
 # Perfiles tonales Krumhansl-Schmuckler (C=0, C#=1, ..., B=11)
 KRUMHANSL_MAJOR = np.array(
@@ -108,6 +113,36 @@ class AnalyzeBatchResult:
     tracks_queued: int
     tracks_analyzed: int
     tracks_failed: int
+
+
+@dataclass(frozen=True)
+class LoudnessAnalysisResult:
+    """Resultado de sonoridad integrada ITU-R BS.1770-4 (-18 LUFS) y pico máximo."""
+
+    lufs_integrated: float | None
+    peak_db: float | None
+    peak_linear: float | None
+    gain_db: float
+    clipping_prevented: bool
+    method: str = LOUDNESS_METHOD_LUFS18
+
+
+@dataclass(frozen=True)
+class LufsBatchResult:
+    """Resumen de recálculo seguro de -18 LUFS sobre archivos disponibles."""
+
+    files_queued: int
+    files_analyzed: int
+    files_skipped: int
+    files_failed: int
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "files_queued": self.files_queued,
+            "files_analyzed": self.files_analyzed,
+            "files_skipped": self.files_skipped,
+            "files_failed": self.files_failed,
+        }
 
 
 def parse_initial_key_to_camelot(raw_key: str | None) -> str | None:
@@ -204,6 +239,272 @@ def load_audio_mono(
         y = _load_via_ffmpeg(audio_path, target_sr=target_sr, max_duration_s=max_duration_s)
         y = _slice_representative_window(y, target_sr, max_duration_s)
         return y, target_sr
+
+
+def _load_multichannel_via_ffmpeg(audio_path: Path, target_sr: int = 48000) -> tuple[np.ndarray, int]:
+    cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-i",
+        str(audio_path),
+        "-vn",
+        "-ac",
+        "2",
+        "-ar",
+        str(target_sr),
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, check=False)
+    if proc.returncode != 0 or not proc.stdout:
+        stderr_msg = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(f"ffmpeg no pudo decodificar {audio_path}: {stderr_msg}")
+    raw = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+    usable = (len(raw) // 2) * 2
+    if usable <= 0:
+        raise ValueError(f"Audio vacío tras decodificación ffmpeg: {audio_path}")
+    return raw[:usable].reshape(-1, 2), target_sr
+
+
+def load_audio_multichannel(audio_path: Path) -> tuple[np.ndarray, int]:
+    """Carga la pista completa multicanal float32 a su tasa nativa (con fallback a ffmpeg)."""
+    try:
+        data, sr = sf.read(str(audio_path), dtype="float32", always_2d=True)
+        if data.size == 0 or int(sr) <= 0:
+            raise ValueError("Sin muestras")
+        return np.asarray(data, dtype=np.float32), int(sr)
+    except Exception:
+        return _load_multichannel_via_ffmpeg(audio_path, target_sr=48000)
+
+
+def _bs1770_k_weighting_filters(sr: int) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
+    """Coeficientes biquad exactos de ponderación K (ITU-R BS.1770-4) para cualquier frecuencia de muestreo."""
+    # Etapa 1: High-shelf (+4 dB @ ~1682 Hz)
+    db = 3.999843853973347
+    f0_shelf = 1681.974450955533
+    q_shelf = 0.7071752369554196
+    k_shelf = math.tan(math.pi * f0_shelf / float(sr))
+    vh = 10.0 ** (db / 20.0)
+    vb = vh ** 0.4996667741545416
+    a0_shelf = 1.0 + k_shelf / q_shelf + k_shelf * k_shelf
+    b1 = np.array(
+        [
+            (vh + vb * k_shelf / q_shelf + k_shelf * k_shelf) / a0_shelf,
+            2.0 * (k_shelf * k_shelf - vh) / a0_shelf,
+            (vh - vb * k_shelf / q_shelf + k_shelf * k_shelf) / a0_shelf,
+        ],
+        dtype=np.float64,
+    )
+    a1 = np.array(
+        [
+            1.0,
+            2.0 * (k_shelf * k_shelf - 1.0) / a0_shelf,
+            (1.0 - k_shelf / q_shelf + k_shelf * k_shelf) / a0_shelf,
+        ],
+        dtype=np.float64,
+    )
+
+    # Etapa 2: Filtro pasa-altos RLB (~38.14 Hz)
+    f0_hp = 38.13547087602444
+    q_hp = 0.5003270373238773
+    k_hp = math.tan(math.pi * f0_hp / float(sr))
+    a0_hp = 1.0 + k_hp / q_hp + k_hp * k_hp
+    b2 = np.array([1.0, -2.0, 1.0], dtype=np.float64)
+    a2 = np.array(
+        [
+            1.0,
+            2.0 * (k_hp * k_hp - 1.0) / a0_hp,
+            (1.0 - k_hp / q_hp + k_hp * k_hp) / a0_hp,
+        ],
+        dtype=np.float64,
+    )
+    return (b1, a1), (b2, a2)
+
+
+def _channel_loudness_weights(n_channels: int) -> np.ndarray:
+    if n_channels <= 3:
+        return np.ones(n_channels, dtype=np.float64)
+    if n_channels == 4:
+        return np.array([1.0, 1.0, 1.41, 1.41], dtype=np.float64)
+    if n_channels == 5:
+        return np.array([1.0, 1.0, 1.0, 1.41, 1.41], dtype=np.float64)
+    weights = np.ones(n_channels, dtype=np.float64)
+    weights[3] = 0.0  # LFE excluido en ITU-R BS.1770-4
+    weights[4] = 1.41
+    weights[5] = 1.41
+    return weights
+
+
+def _estimate_true_peak_linear(samples_2d: np.ndarray, sr: int) -> float:
+    """Aproxima True Peak con sobremuestreo 4x en scipy (optimizado por ventanas para pistas largas)."""
+    if samples_2d.size == 0:
+        return 0.0
+    abs_arr = np.abs(samples_2d)
+    sample_peak = float(np.max(abs_arr))
+    if sample_peak <= 1e-12:
+        return 0.0
+
+    n_samples = samples_2d.shape[0]
+    if n_samples <= int(sr * 12):
+        oversampled = signal.resample_poly(samples_2d, 4, 1, axis=0)
+        return max(sample_peak, float(np.max(np.abs(oversampled))))
+
+    # En pistas largas sobremuestrear solo ventanas alrededor de los máximos locales
+    max_per_frame = np.max(abs_arr, axis=1)
+    cand_idx = np.flatnonzero(max_per_frame >= (0.70 * sample_peak))
+    if cand_idx.size == 0:
+        return sample_peak
+
+    pad = 128
+    windows: list[tuple[int, int]] = []
+    for idx in cand_idx:
+        start = max(0, int(idx) - pad)
+        end = min(n_samples, int(idx) + pad + 1)
+        if windows and start <= windows[-1][1]:
+            windows[-1] = (windows[-1][0], max(windows[-1][1], end))
+        else:
+            windows.append((start, end))
+
+    tp_peak = sample_peak
+    for start, end in windows[:64]:
+        seg = samples_2d[start:end]
+        if seg.shape[0] < 8:
+            continue
+        over = signal.resample_poly(seg, 4, 1, axis=0)
+        tp_peak = max(tp_peak, float(np.max(np.abs(over))))
+    return tp_peak
+
+
+def compute_lufs_gain_db(
+    lufs_integrated: float | None,
+    peak_db: float | None,
+    *,
+    target_lufs: float = TARGET_LUFS,
+    ceiling_dbfs: float = TRUE_PEAK_CEILING_DBFS,
+) -> tuple[float, bool]:
+    """Calcula gain_db hacia -18 LUFS aplicando techo anti-clipping (peak_db + gain_db <= -1.0 dBFS)."""
+    if lufs_integrated is None or not math.isfinite(float(lufs_integrated)):
+        return 0.0, False
+
+    raw_gain = float(target_lufs) - float(lufs_integrated)
+    gain_db = max(LOUDNESS_MIN_GAIN_DB, min(LOUDNESS_MAX_GAIN_DB, raw_gain))
+    clipping_prevented = False
+
+    if peak_db is not None and math.isfinite(float(peak_db)):
+        max_safe_gain = float(ceiling_dbfs) - float(peak_db)
+        if gain_db > max_safe_gain:
+            gain_db = max(LOUDNESS_MIN_GAIN_DB, max_safe_gain)
+            clipping_prevented = True
+
+    return round(gain_db, 4), clipping_prevented
+
+
+def measure_loudness_bs1770(samples: np.ndarray, sr: int) -> LoudnessAnalysisResult:
+    """Mide sonoridad integrada ITU-R BS.1770-4 (K-weighting + gating) y pico máximo."""
+    if sr <= 0:
+        raise ValueError(f"Frecuencia de muestreo inválida: {sr}")
+
+    arr = np.asarray(samples, dtype=np.float64)
+    if arr.ndim == 1:
+        arr = arr[:, np.newaxis]
+    elif arr.ndim != 2:
+        raise ValueError(f"Se esperaba array 1D o 2D, recibido shape={arr.shape}")
+
+    n_samples, n_channels = arr.shape
+    if n_samples == 0 or n_channels == 0:
+        return LoudnessAnalysisResult(
+            lufs_integrated=None,
+            peak_db=None,
+            peak_linear=None,
+            gain_db=0.0,
+            clipping_prevented=False,
+            method=LOUDNESS_METHOD_LUFS18,
+        )
+
+    work_sr = int(sr)
+    work_arr = arr
+    if work_sr < 22050:
+        target_sr = 48000
+        g = math.gcd(work_sr, target_sr)
+        work_arr = signal.resample_poly(work_arr, target_sr // g, work_sr // g, axis=0)
+        work_sr = target_sr
+
+    peak_linear = _estimate_true_peak_linear(work_arr, work_sr)
+    peak_db = round(20.0 * math.log10(peak_linear), 4) if peak_linear > 1e-12 else -120.0
+
+    (b1, a1), (b2, a2) = _bs1770_k_weighting_filters(work_sr)
+    filtered = signal.lfilter(b1, a1, work_arr, axis=0)
+    filtered = signal.lfilter(b2, a2, filtered, axis=0)
+
+    weights = _channel_loudness_weights(n_channels)
+    block_len = max(1, int(round(0.400 * work_sr)))
+    hop_len = max(1, int(round(0.100 * work_sr)))
+
+    if filtered.shape[0] <= block_len:
+        ch_means = np.mean(filtered * filtered, axis=0)
+        block_powers = np.array([float(np.sum(ch_means * weights))], dtype=np.float64)
+    else:
+        sq = filtered * filtered
+        cumsum = np.vstack([np.zeros((1, n_channels), dtype=np.float64), np.cumsum(sq, axis=0, dtype=np.float64)])
+        starts = np.arange(0, filtered.shape[0] - block_len + 1, hop_len)
+        ch_means = (cumsum[starts + block_len] - cumsum[starts]) / float(block_len)
+        block_powers = np.sum(ch_means * weights[np.newaxis, :], axis=1)
+
+    positive = block_powers > 1e-20
+    if not np.any(positive):
+        return LoudnessAnalysisResult(
+            lufs_integrated=None,
+            peak_db=peak_db,
+            peak_linear=round(peak_linear, 6) if peak_linear > 0.0 else None,
+            gain_db=0.0,
+            clipping_prevented=False,
+            method=LOUDNESS_METHOD_LUFS18,
+        )
+
+    block_lufs = np.full_like(block_powers, -120.0)
+    block_lufs[positive] = -0.691 + 10.0 * np.log10(block_powers[positive])
+    abs_mask = block_lufs > -70.0
+    if not np.any(abs_mask):
+        return LoudnessAnalysisResult(
+            lufs_integrated=None,
+            peak_db=peak_db,
+            peak_linear=round(peak_linear, 6) if peak_linear > 0.0 else None,
+            gain_db=0.0,
+            clipping_prevented=False,
+            method=LOUDNESS_METHOD_LUFS18,
+        )
+
+    mean_abs_power = float(np.mean(block_powers[abs_mask]))
+    gamma_a = -0.691 + 10.0 * math.log10(max(mean_abs_power, 1e-20))
+    rel_mask = abs_mask & (block_lufs > (gamma_a - 10.0))
+    if np.any(rel_mask):
+        final_power = float(np.mean(block_powers[rel_mask]))
+        lufs_integrated = round(-0.691 + 10.0 * math.log10(max(final_power, 1e-20)), 4)
+    else:
+        lufs_integrated = round(gamma_a, 4)
+
+    gain_db, clipping_prevented = compute_lufs_gain_db(
+        lufs_integrated,
+        peak_db,
+        target_lufs=TARGET_LUFS,
+        ceiling_dbfs=TRUE_PEAK_CEILING_DBFS,
+    )
+    return LoudnessAnalysisResult(
+        lufs_integrated=lufs_integrated,
+        peak_db=peak_db,
+        peak_linear=round(peak_linear, 6) if peak_linear > 0.0 else None,
+        gain_db=gain_db,
+        clipping_prevented=clipping_prevented,
+        method=LOUDNESS_METHOD_LUFS18,
+    )
+
+
+def analyze_audio_loudness_file(audio_path: Path) -> LoudnessAnalysisResult:
+    """Calcula sonoridad integrada ITU-R BS.1770-4 y ganancia segura (-18 LUFS) de un archivo."""
+    samples, sr = load_audio_multichannel(audio_path)
+    return measure_loudness_bs1770(samples, sr)
 
 
 def _pearson_corr(vec_a: np.ndarray, vec_b: np.ndarray) -> float:
@@ -555,6 +856,12 @@ def analyze_pending_tracks(
 
         try:
             res = analyze_audio_file(audio_path)
+            lufs_res: LoudnessAnalysisResult | None = None
+            try:
+                lufs_res = analyze_audio_loudness_file(audio_path)
+            except Exception:
+                lufs_res = None
+
             with con:
                 upsert_track_audio_features(
                     con,
@@ -563,6 +870,32 @@ def analyze_pending_tracks(
                     result=res,
                     analyzer_version=ANALYZER_VERSION,
                 )
+                if lufs_res is not None:
+                    con.execute(
+                        """
+                        UPDATE audio_files
+                        SET lufs_integrated = ?,
+                            peak_db = ?,
+                            normalized_gain_db = CASE
+                                WHEN normalized_gain_db IS NULL THEN ?
+                                ELSE normalized_gain_db
+                            END,
+                            loudness_method = CASE
+                                WHEN normalized_gain_db IS NULL THEN ?
+                                ELSE loudness_method
+                            END,
+                            replaygain_track_peak = COALESCE(replaygain_track_peak, ?)
+                        WHERE audio_file_id = ?;
+                        """,
+                        (
+                            lufs_res.lufs_integrated,
+                            lufs_res.peak_db,
+                            lufs_res.gain_db,
+                            lufs_res.method,
+                            lufs_res.peak_linear,
+                            af_id,
+                        ),
+                    )
             analyzed += 1
         except Exception:
             failed += 1
@@ -571,4 +904,97 @@ def analyze_pending_tracks(
         tracks_queued=len(rows),
         tracks_analyzed=analyzed,
         tracks_failed=failed,
+    )
+
+
+def recalculate_lufs_library(
+    con: sqlite3.Connection,
+    media_root: Path,
+    *,
+    force: bool = False,
+    limit: int | None = None,
+    track_ids: list[int] | None = None,
+) -> LufsBatchResult:
+    """Recalcula sonoridad -18 LUFS (ITU-R BS.1770-4) sobre archivos existentes sin duplicar filas."""
+    where_clauses = ["af.is_available = 1"]
+    params: list[Any] = []
+
+    if not force:
+        where_clauses.append(
+            "(af.lufs_integrated IS NULL OR af.peak_db IS NULL OR af.normalized_gain_db IS NULL OR af.loudness_method != ?)"
+        )
+        params.append(LOUDNESS_METHOD_LUFS18)
+
+    if track_ids is not None:
+        if not track_ids:
+            return LufsBatchResult(files_queued=0, files_analyzed=0, files_skipped=0, files_failed=0)
+        placeholders = ",".join("?" for _ in track_ids)
+        where_clauses.append(f"af.track_id IN ({placeholders})")
+        params.extend([int(t) for t in track_ids])
+
+    limit_sql = ""
+    if limit is not None and limit > 0:
+        limit_sql = "LIMIT ?"
+        params.append(int(limit))
+
+    rows = con.execute(
+        f"""
+        SELECT af.audio_file_id, af.track_id, af.relative_posix_path
+        FROM audio_files af
+        WHERE {' AND '.join(where_clauses)}
+        ORDER BY af.track_id ASC, af.audio_file_id ASC
+        {limit_sql};
+        """,
+        tuple(params),
+    ).fetchall()
+
+    resolved_root = media_root.resolve()
+    analyzed = 0
+    skipped = 0
+    failed = 0
+
+    for row in rows:
+        af_id = int(row["audio_file_id"])
+        rel_posix = str(row["relative_posix_path"])
+        audio_path = (resolved_root / Path(*rel_posix.split("/"))).resolve()
+        try:
+            audio_path.relative_to(resolved_root)
+        except ValueError:
+            skipped += 1
+            continue
+        if not audio_path.is_file():
+            skipped += 1
+            continue
+
+        try:
+            res = analyze_audio_loudness_file(audio_path)
+            with con:
+                con.execute(
+                    """
+                    UPDATE audio_files
+                    SET lufs_integrated = ?,
+                        peak_db = ?,
+                        normalized_gain_db = ?,
+                        loudness_method = ?,
+                        replaygain_track_peak = COALESCE(replaygain_track_peak, ?)
+                    WHERE audio_file_id = ?;
+                    """,
+                    (
+                        res.lufs_integrated,
+                        res.peak_db,
+                        res.gain_db,
+                        res.method,
+                        res.peak_linear,
+                        af_id,
+                    ),
+                )
+            analyzed += 1
+        except Exception:
+            failed += 1
+
+    return LufsBatchResult(
+        files_queued=len(rows),
+        files_analyzed=analyzed,
+        files_skipped=skipped,
+        files_failed=failed,
     )

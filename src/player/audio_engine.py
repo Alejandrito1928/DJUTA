@@ -45,6 +45,8 @@ class NormalizedGainSpec:
     peak: float | None
     clipping_prevented: bool
     source: str
+    lufs_integrated: float | None = None
+    peak_db: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -52,10 +54,14 @@ class NormalizedGainSpec:
             "track_gain_db": self.track_gain_db,
             "eq_preamp_db": self.eq_preamp_db,
             "applied_gain_db": self.applied_gain_db,
+            "gain_db": self.applied_gain_db,
             "linear_gain": self.linear_gain,
             "peak": self.peak,
+            "peak_db": self.peak_db,
+            "lufs_integrated": self.lufs_integrated,
             "clipping_prevented": self.clipping_prevented,
             "source": self.source,
+            "method": self.source,
         }
 
 
@@ -173,18 +179,27 @@ def compute_effective_gain(
     replaygain_track_gain_db: float | None = None,
     normalized_gain_db: float | None = None,
     replaygain_track_peak: float | None = None,
+    lufs_integrated: float | None = None,
+    peak_db: float | None = None,
+    loudness_method: str | None = None,
+    ceiling_dbfs: float = -1.0,
     eq_preamp_db: float = 0.0,
     prevent_clipping: bool = True,
 ) -> NormalizedGainSpec:
     """Calcula la ganancia efectiva unificada a -18 LUFS combinada con preamp EQ y anti-clipping."""
     norm_codec = (codec or "").strip().lower()
+    explicit_method = (loudness_method or "").strip().lower()
 
     if normalized_gain_db is not None:
         track_gain = float(normalized_gain_db)
-        if norm_codec == "opus" and r128_track_gain_db is not None:
+        if explicit_method == "lufs-18":
+            source = "lufs-18"
+        elif norm_codec == "opus" and r128_track_gain_db is not None:
             source = "r128_opus_plus_5db"
         elif replaygain_track_gain_db is not None:
             source = "replaygain_track"
+        elif lufs_integrated is not None:
+            source = "lufs-18"
         else:
             source = "normalized_db"
     else:
@@ -214,11 +229,22 @@ def compute_effective_gain(
         if (replaygain_track_peak is not None and float(replaygain_track_peak) > 0.0)
         else None
     )
+    valid_peak_db = float(peak_db) if (peak_db is not None and math.isfinite(float(peak_db))) else None
+    if valid_peak_db is None and valid_peak is not None:
+        valid_peak_db = round(20.0 * math.log10(valid_peak), 4)
+
     clipping_prevented = False
-    if prevent_clipping and valid_peak is not None and (linear_gain * valid_peak) > 1.0:
-        linear_gain = 1.0 / valid_peak
-        total_db = 20.0 * math.log10(linear_gain)
-        clipping_prevented = True
+    if prevent_clipping:
+        if source == "lufs-18" and valid_peak_db is not None:
+            max_safe_db = float(ceiling_dbfs) - valid_peak_db
+            if total_db > max_safe_db:
+                total_db = _clamp_gain_db(max_safe_db)
+                linear_gain = 10.0 ** (total_db / 20.0)
+                clipping_prevented = True
+        elif valid_peak is not None and (linear_gain * valid_peak) > 1.0:
+            linear_gain = 1.0 / valid_peak
+            total_db = 20.0 * math.log10(linear_gain)
+            clipping_prevented = True
 
     return NormalizedGainSpec(
         target_lufs=TARGET_LUFS,
@@ -229,6 +255,8 @@ def compute_effective_gain(
         peak=round(valid_peak, 6) if valid_peak is not None else None,
         clipping_prevented=clipping_prevented,
         source=source,
+        lufs_integrated=round(float(lufs_integrated), 4) if lufs_integrated is not None else None,
+        peak_db=round(valid_peak_db, 4) if valid_peak_db is not None else None,
     )
 
 

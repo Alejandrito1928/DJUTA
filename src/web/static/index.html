@@ -28,6 +28,10 @@
         Biblioteca
       </button>
 
+      <button type="button" class="top-btn" id="btn-wrapped" title="Estadísticas locales DJUTA Wrapped">
+        Wrapped
+      </button>
+
       <label class="top-control" title="Modo de reproducción y Auto-DJ">
         <span class="sr-only">Modo de escucha</span>
         <select id="select-mode" aria-label="Modo de escucha">
@@ -92,7 +96,13 @@
 
     <div class="settings-row">
       <span class="settings-row-label">Normalización</span>
-      <span class="lufs-pill" id="lufs-pill" title="Objetivo unificado R128/ReplayGain">Objetivo: -18 LUFS</span>
+      <span class="lufs-pill" id="lufs-pill" title="Objetivo unificado R128/ReplayGain/-18 LUFS">Objetivo: -18 LUFS</span>
+    </div>
+
+    <div class="settings-field">
+      <button type="button" class="settings-toggle-btn is-active-norm" id="toggle-lufs-norm" aria-pressed="true">
+        ✓ Normalización -18 LUFS: Activa
+      </button>
     </div>
 
     <div class="settings-divider"></div>
@@ -102,6 +112,17 @@
         Excluir pista actual de estadísticas (Estudio/Piano)
       </button>
       <p class="settings-hint" id="track-stats-hint">Ninguna pista seleccionada.</p>
+    </div>
+
+    <div class="settings-divider"></div>
+
+    <div class="settings-field">
+      <span class="settings-row-label">Mantenimiento local</span>
+      <div class="settings-btn-row">
+        <button type="button" class="settings-action-btn" id="btn-recalc-lufs">Recalcular -18 LUFS</button>
+        <button type="button" class="settings-action-btn" id="btn-cleanup-orphans">Limpiar huérfanas</button>
+      </div>
+      <p class="settings-hint" id="maintenance-status">Verifica BD o calcula sonoridad BS.1770-4 en CPU.</p>
     </div>
   </div>
 
@@ -128,6 +149,7 @@
           <span class="harmonic-badge" id="current-harmonic">-- BPM · --</span>
           <span class="macro-badge" id="current-macro-badge">Local-First</span>
           <span class="stats-badge hidden" id="current-stats-badge" title="Excluida de estadísticas y rankings">Sin stats</span>
+          <button type="button" class="fav-btn fav-btn-player" id="btn-favorite-current" title="Añadir a Favoritas" aria-label="Marcar como favorita" aria-pressed="false" disabled>♡</button>
         </div>
       </div>
 
@@ -274,8 +296,28 @@
         </div>
         <div class="genre-chips" id="genre-chips"></div>
         <div class="drawer-status-bar">
+          <label class="select-visible-label">
+            <input type="checkbox" id="chk-select-visible" />
+            <span>Seleccionar visibles</span>
+          </label>
           <span class="drawer-counter" id="library-counter">Mostrando 0 de 0</span>
           <button type="button" class="clear-filters-btn hidden" id="btn-clear-filters">Limpiar filtros</button>
+        </div>
+      </div>
+
+      <div class="batch-genre-bar hidden" id="batch-genre-bar" aria-label="Etiquetado multi-género en lote">
+        <div class="batch-bar-head">
+          <strong id="batch-selected-count">0 seleccionadas</strong>
+          <button type="button" class="clear-filters-btn" id="btn-batch-clear-sel">Cancelar</button>
+        </div>
+        <div class="batch-genre-chips" id="batch-genre-chips"></div>
+        <div class="batch-create-row">
+          <input type="text" id="input-new-genre" class="search-input batch-genre-input" placeholder="Nuevo género personalizado…" maxlength="48" />
+          <button type="button" class="batch-action-btn" id="btn-create-genre">+ Crear</button>
+        </div>
+        <div class="batch-actions-row">
+          <button type="button" class="batch-action-btn batch-action-primary" id="btn-batch-add-genres">+ Añadir seleccionados</button>
+          <button type="button" class="batch-action-btn batch-action-danger" id="btn-batch-remove-genres">− Quitar seleccionados</button>
         </div>
       </div>
 
@@ -283,6 +325,22 @@
 
       <div class="drawer-footer">
         <button type="button" class="load-more-btn hidden" id="btn-load-more">Cargar más</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Panel compacto DJUTA Wrapped Local -->
+  <div class="drawer-backdrop wrapped-backdrop hidden" id="wrapped-drawer" role="dialog" aria-modal="true" aria-label="DJUTA Wrapped Local">
+    <div class="drawer-panel wrapped-panel">
+      <div class="drawer-header">
+        <h2>DJUTA Wrapped Local</h2>
+        <div class="wrapped-header-actions">
+          <button type="button" class="clear-filters-btn" id="btn-refresh-wrapped">Actualizar</button>
+          <button type="button" class="close-btn" id="btn-close-wrapped" aria-label="Cerrar Wrapped">✕</button>
+        </div>
+      </div>
+      <div class="wrapped-body" id="wrapped-body">
+        <div class="lyrics-empty"><p>Cargando estadísticas locales…</p></div>
       </div>
     </div>
   </div>

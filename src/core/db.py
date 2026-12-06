@@ -25,6 +25,9 @@ AUDITED_COUNT_TABLES: tuple[str, ...] = (
     "devices",
     "import_batches",
     "play_events",
+    "genres",
+    "track_genres",
+    "liked_tracks",
     "tags",
     "wrapped_exclusion_rules",
 )
@@ -118,6 +121,9 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
         ),
         "audio_files": (
             ("normalized_gain_db", "REAL"),
+            ("lufs_integrated", "REAL"),
+            ("peak_db", "REAL"),
+            ("loudness_method", "TEXT"),
             ("lrc_rel_posix_path", "TEXT"),
             ("file_mtime_ns", "INTEGER"),
             ("is_available", "INTEGER NOT NULL DEFAULT 1 CHECK (is_available IN (0, 1))"),

@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Header, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from src.analytics.audio_analyzer import recalculate_lufs_library
 from src.core.config import DjutaConfig
 from src.core.db import open_db
 from src.dj.autodj import build_dj_plan, recommend_next_track
@@ -19,7 +20,7 @@ from src.dj.mix_exporter import (
     export_mix_entries,
     resolve_mix_entries_from_db,
 )
-from src.importers.local_scanner import SUPPORTED_AUDIO_EXTENSIONS
+from src.importers.local_scanner import SUPPORTED_AUDIO_EXTENSIONS, cleanup_orphan_records
 from src.player.audio_engine import (
     compute_effective_gain,
     get_active_eq_profile,
@@ -89,6 +90,42 @@ class TrackStatsPolicyUpdate(BaseModel):
 
     exclude_from_stats: bool | None = None
     exclude_from_wrapped: bool | None = None
+
+
+class AnalyzeLufsRequest(BaseModel):
+    """Parámetros para recalcular sonoridad -18 LUFS sobre la biblioteca."""
+
+    force: bool = False
+    limit: int | None = Field(default=None, ge=1, le=5000)
+    track_ids: list[int] | None = None
+
+
+class CleanupOrphansRequest(BaseModel):
+    """Parámetros para limpiar registros huérfanos en SQLite respecto al disco."""
+
+    dry_run: bool = False
+
+
+class GenreCreateRequest(BaseModel):
+    """Crea o devuelve un género personalizado."""
+
+    name: str = Field(..., min_length=1, max_length=60)
+
+
+class BatchTrackGenresRequest(BaseModel):
+    """Asigna o quita múltiples géneros en lote sobre pistas seleccionadas."""
+
+    track_ids: list[int] = Field(..., min_length=1, max_length=1000)
+    add_genre_ids: list[int] = Field(default_factory=list)
+    remove_genre_ids: list[int] = Field(default_factory=list)
+    add_genre_names: list[str] = Field(default_factory=list)
+    remove_genre_names: list[str] = Field(default_factory=list)
+
+
+class FavoriteToggleRequest(BaseModel):
+    """Permite fijar explícitamente el estado de favorita (o alternar si se omite)."""
+
+    is_favorite: bool | None = None
 
 
 class DjPlanRequest(BaseModel):
@@ -234,6 +271,10 @@ def api_list_tracks(
     request: Request,
     q: str | None = Query(default=None, max_length=200),
     macro_genre: str | None = Query(default=None, max_length=80),
+    genre_id: int | None = Query(default=None, ge=1),
+    genre: str | None = Query(default=None, max_length=80),
+    untagged_only: bool = Query(default=False),
+    favorites_only: bool = Query(default=False),
     album_id: int | None = Query(default=None, ge=1),
     artist: str | None = Query(default=None, max_length=200),
     album: str | None = Query(default=None, max_length=200),
@@ -256,6 +297,10 @@ def api_list_tracks(
             active_eq=active_eq,
             q=q,
             macro_genre=macro_genre,
+            genre_id=genre_id,
+            genre=genre,
+            untagged_only=untagged_only,
+            favorites_only=favorites_only,
             album_id=album_id,
             artist=artist,
             album=album,
@@ -383,6 +428,116 @@ def api_list_macro_genres(request: Request) -> dict[str, Any]:
     return {"items": items}
 
 
+@router.get("/genres")
+def api_list_genres(request: Request) -> dict[str, Any]:
+    """Lista los géneros multi-etiqueta (3FN) con conteo real de pistas y Sin género."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        return repository.list_genres(con)
+
+
+@router.post("/genres")
+def api_create_genre(
+    body: GenreCreateRequest,
+    request: Request,
+) -> JSONResponse:
+    """Crea o devuelve un género personalizado validando etiquetas limpias."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            res = repository.create_genre(con, body.name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return JSONResponse(content=res, status_code=201 if res["created"] else 200)
+
+
+@router.post("/tracks/batch-genres")
+def api_batch_update_track_genres(
+    body: BatchTrackGenresRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Añade y/o elimina uno o varios géneros simultáneamente sobre un lote de pistas."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            return repository.batch_update_track_genres(
+                con,
+                track_ids=body.track_ids,
+                add_genre_ids=body.add_genre_ids,
+                remove_genre_ids=body.remove_genre_ids,
+                add_genre_names=body.add_genre_names,
+                remove_genre_names=body.remove_genre_names,
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/tracks/{track_id}/favorite")
+def api_toggle_track_favorite(
+    track_id: int,
+    request: Request,
+    body: FavoriteToggleRequest | None = None,
+) -> dict[str, Any]:
+    """Marca, desmarca o alterna una pista como favorita (Liked Songs)."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        res = repository.set_track_favorite(
+            con,
+            track_id,
+            is_favorite=body.is_favorite if body is not None else None,
+        )
+    if res is None:
+        raise HTTPException(status_code=404, detail="Pista no encontrada.")
+    return res
+
+
+@router.post("/library/analyze-lufs")
+def api_analyze_library_lufs(
+    request: Request,
+    body: AnalyzeLufsRequest | None = None,
+) -> dict[str, Any]:
+    """Recalcula ITU-R BS.1770-4 (-18 LUFS) sobre archivos existentes en CPU sin duplicar filas."""
+    cfg = _get_config(request)
+    req = body or AnalyzeLufsRequest()
+    with open_db(cfg.db_path) as con:
+        batch = recalculate_lufs_library(
+            con,
+            cfg.media_root,
+            force=req.force,
+            limit=req.limit,
+            track_ids=req.track_ids,
+        )
+    return {
+        "status": "ok",
+        "method": "lufs-18",
+        "target_lufs": -18.0,
+        **batch.to_dict(),
+    }
+
+
+@router.post("/library/cleanup-orphans")
+def api_cleanup_orphan_records(
+    request: Request,
+    body: CleanupOrphansRequest | None = None,
+) -> dict[str, Any]:
+    """Elimina de SQLite únicamente registros huérfanos cuyo audio ya no existe en disco."""
+    cfg = _get_config(request)
+    req = body or CleanupOrphansRequest()
+    with open_db(cfg.db_path) as con:
+        summary = cleanup_orphan_records(con, cfg.media_root, dry_run=req.dry_run)
+    return {"status": "ok", **summary}
+
+
+@router.get("/wrapped")
+def api_get_wrapped(request: Request) -> dict[str, Any]:
+    """Devuelve estadísticas locales reales de DJUTA Wrapped."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        return repository.get_wrapped_stats(con)
+
+
 @router.api_route("/audio/by-path", methods=["GET", "HEAD"])
 def api_stream_audio_by_path(
     request: Request,
@@ -469,6 +624,9 @@ def api_get_audio_gain(
         replaygain_track_gain_db=record["replaygain_track_gain_db"],
         normalized_gain_db=record["normalized_gain_db"],
         replaygain_track_peak=record["replaygain_track_peak"],
+        lufs_integrated=record.get("lufs_integrated"),
+        peak_db=record.get("peak_db"),
+        loudness_method=record.get("loudness_method"),
         eq_preamp_db=profile.preamp_db,
         prevent_clipping=True,
     )

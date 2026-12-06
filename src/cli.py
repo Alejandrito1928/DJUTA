@@ -7,7 +7,7 @@ import socket
 import sys
 from pathlib import Path
 
-from src.analytics.audio_analyzer import analyze_pending_tracks
+from src.analytics.audio_analyzer import analyze_pending_tracks, recalculate_lufs_library
 from src.core.config import load_config
 from src.core.db import check_db, get_connection, init_db
 from src.dj.mix_exporter import export_mix_from_db
@@ -16,7 +16,7 @@ from src.importers.exclusions import (
     set_artist_excluded,
     tag_tracks_for_exclusion,
 )
-from src.importers.local_scanner import scan_library
+from src.importers.local_scanner import cleanup_orphan_records, scan_library
 from src.importers.pano_importer import import_pano_file
 from src.importers.spotify_importer import (
     ImportResult,
@@ -183,6 +183,44 @@ def _build_parser() -> argparse.ArgumentParser:
         "--root",
         default=None,
         help="Ruta base MEDIA_ROOT desde la cual resolver relative_posix_path.",
+    )
+
+    p_lufs = sub.add_parser(
+        "analyze-lufs",
+        parents=[common],
+        help="Calcula o recalcula sonoridad ITU-R BS.1770-4 (-18 LUFS) y anti-clipping en CPU.",
+    )
+    p_lufs.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Máximo de archivos a procesar en esta ejecución.",
+    )
+    p_lufs.add_argument(
+        "--force",
+        action="store_true",
+        help="Recalcula incluso archivos que ya tienen métricas lufs-18.",
+    )
+    p_lufs.add_argument(
+        "--root",
+        default=None,
+        help="Ruta base MEDIA_ROOT desde la cual resolver relative_posix_path.",
+    )
+
+    p_cleanup = sub.add_parser(
+        "cleanup-orphans",
+        parents=[common],
+        help="Limpia registros huérfanos en SQLite cuyos archivos ya no existen en disco.",
+    )
+    p_cleanup.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Solo audita los registros huérfanos sin borrar filas de la BD.",
+    )
+    p_cleanup.add_argument(
+        "--root",
+        default=None,
+        help="Ruta base MEDIA_ROOT contra la cual verificar archivos en disco.",
     )
 
     sub.add_parser(
@@ -495,6 +533,51 @@ def main(argv: list[str] | None = None) -> int:
             print(
                 f"ANALISIS CPU OK | cola={ab.tracks_queued} | analizados={ab.tracks_analyzed} "
                 f"| fallos={ab.tracks_failed}"
+            )
+            return 0
+
+        if args.command == "analyze-lufs":
+            if args.root:
+                r_path = Path(args.root)
+                media_root = (
+                    r_path.resolve()
+                    if r_path.is_absolute()
+                    else (cfg.project_root / r_path).resolve()
+                )
+            else:
+                media_root = cfg.media_root.resolve()
+
+            res_lufs = recalculate_lufs_library(
+                con,
+                media_root,
+                force=bool(args.force),
+                limit=args.limit,
+            )
+            print(
+                f"LUFS -18 OK | cola={res_lufs.files_queued} | analizados={res_lufs.files_analyzed} "
+                f"| omitidos={res_lufs.files_skipped} | fallos={res_lufs.files_failed}"
+            )
+            return 0
+
+        if args.command == "cleanup-orphans":
+            if args.root:
+                r_path = Path(args.root)
+                media_root = (
+                    r_path.resolve()
+                    if r_path.is_absolute()
+                    else (cfg.project_root / r_path).resolve()
+                )
+            else:
+                media_root = cfg.media_root.resolve()
+
+            summary = cleanup_orphan_records(con, media_root, dry_run=bool(args.dry_run))
+            mode_lbl = "DRY-RUN" if summary["dry_run"] else "LIMPIEZA OK"
+            print(
+                f"{mode_lbl} | disco={summary['disk_files_count']} "
+                f"| audio_files={summary['audio_files_before']}->{summary['audio_files_after']} "
+                f"| tracks={summary['tracks_before']}->{summary['tracks_after']} "
+                f"| huerfanos_af={summary['orphan_audio_files_removed']} "
+                f"| huerfanos_tracks={summary['orphan_tracks_removed']}"
             )
             return 0
 

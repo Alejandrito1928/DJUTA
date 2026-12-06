@@ -368,6 +368,38 @@ body.is-tab-hidden .river-layer,
   color: #FEF3C7;
 }
 
+.settings-toggle-btn.is-active-norm {
+  background: rgba(22, 101, 52, 0.38);
+  border-color: #4ADE80;
+  color: #DCFCE7;
+}
+
+.settings-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.settings-action-btn {
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(122, 31, 43, 0.45);
+  color: #FFFFFF;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.settings-action-btn:hover:not(:disabled) {
+  background: var(--wine-primary);
+}
+
+.settings-action-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
 .settings-hint {
   font-size: 0.72rem;
   color: var(--text-muted);
@@ -1180,6 +1212,286 @@ body.is-tab-hidden .river-layer,
   background: rgba(146, 64, 14, 0.45);
   border: 1px solid rgba(245, 158, 11, 0.55);
   color: #FEF3C7;
+}
+
+.fav-btn {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  color: var(--text-muted);
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.88rem;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.15s ease, color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.fav-btn:hover:not(:disabled) {
+  background: rgba(212, 106, 126, 0.16);
+  color: #FFFFFF;
+  border-color: var(--accent-live);
+}
+
+.fav-btn.is-favorite {
+  color: #FB7185;
+  border-color: #FB7185;
+  background: rgba(251, 113, 133, 0.16);
+}
+
+.fav-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.fav-btn-player {
+  width: 28px;
+  height: 28px;
+}
+
+.select-visible-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  color: var(--text-main);
+  font-size: 0.74rem;
+}
+
+.select-visible-label input,
+.lib-checkbox {
+  accent-color: var(--accent-live);
+  cursor: pointer;
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+
+.lib-main-hit {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  padding: 0;
+}
+
+.lib-genre-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+
+.lib-genre-tag {
+  font-size: 0.65rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(212, 106, 126, 0.16);
+  border: 1px solid rgba(212, 106, 126, 0.35);
+  color: #FDE8EC;
+}
+
+.lib-genre-tag-empty {
+  background: rgba(255, 255, 255, 0.05);
+  border-color: rgba(255, 255, 255, 0.12);
+  color: var(--text-muted);
+}
+
+.batch-genre-bar {
+  background: rgba(122, 31, 43, 0.24);
+  border: 1px solid rgba(212, 106, 126, 0.45);
+  border-radius: 12px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.batch-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  color: #FFFFFF;
+}
+
+.batch-genre-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.batch-create-row,
+.batch-actions-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.batch-genre-input {
+  flex: 1;
+  padding: 6px 9px;
+  font-size: 0.78rem;
+}
+
+.batch-action-btn {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: #FFFFFF;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.batch-action-btn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.batch-action-primary {
+  flex: 1;
+  background: var(--wine-primary);
+  border-color: var(--accent-live);
+}
+
+.batch-action-primary:hover:not(:disabled) {
+  background: #922534;
+}
+
+.batch-action-danger {
+  flex: 1;
+  background: rgba(127, 29, 29, 0.48);
+  border-color: rgba(248, 113, 113, 0.48);
+}
+
+/* DJUTA Wrapped Local */
+.wrapped-backdrop {
+  justify-content: flex-end;
+}
+
+.wrapped-panel {
+  width: min(520px, 96vw);
+  border-right: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.wrapped-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wrapped-body {
+  flex: 1;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-right: 4px;
+}
+
+.wrapped-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.wrapped-kpi-card {
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wrapped-kpi-val {
+  font-size: 1.28rem;
+  font-weight: 800;
+  color: #FFFFFF;
+}
+
+.wrapped-kpi-lbl {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.wrapped-section {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.wrapped-section h3 {
+  font-size: 0.8rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--accent-live);
+}
+
+.wrapped-bar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.wrapped-bar-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.wrapped-bar-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.76rem;
+  color: var(--text-main);
+}
+
+.wrapped-bar-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.wrapped-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--wine-primary) 0%, var(--accent-live) 100%);
+}
+
+.wrapped-camelot-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.wrapped-camelot-pill {
+  font-size: 0.72rem;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: rgba(122, 31, 43, 0.36);
+  border: 1px solid rgba(212, 106, 126, 0.38);
+  color: #FFFFFF;
 }
 
 /* Escritorio panorámico (3 zonas superiores + barra inferior) */

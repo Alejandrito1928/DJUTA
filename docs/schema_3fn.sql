@@ -165,6 +165,21 @@ CREATE TABLE IF NOT EXISTS genres (
     macro_genre_slug        TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL
 ) STRICT;
 
+INSERT OR IGNORE INTO genres (genre_slug, genre_name, macro_genre_slug) VALUES
+    ('salsa',          'Salsa',          'salsa_latina'),
+    ('regueton',       'Reguetón',       'reggaeton_urbano'),
+    ('latin-randb',    'Latin R&B',      'rnb_soul'),
+    ('funk-brasileno', 'Funk Brasileño', 'funk_br'),
+    ('pop',            'Pop',            'pop_clasico'),
+    ('clasicos',       'Clásicos',       'pop_clasico'),
+    ('electronica',    'Electrónica',    'electronica'),
+    ('anime-ost',      'Anime / OST',    'jpop_citypop');
+
+CREATE TABLE IF NOT EXISTS liked_tracks (
+    track_id                INTEGER PRIMARY KEY REFERENCES tracks(track_id) ON DELETE CASCADE,
+    liked_at_utc            TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+) STRICT;
+
 CREATE TABLE IF NOT EXISTS artist_genres (
     artist_id               INTEGER NOT NULL REFERENCES artists(artist_id) ON DELETE CASCADE,
     genre_id                INTEGER NOT NULL REFERENCES genres(genre_id) ON DELETE CASCADE,
@@ -215,6 +230,9 @@ CREATE TABLE IF NOT EXISTS audio_files (
     replaygain_track_gain_db REAL,                      -- ReplayGain 2.0 (-18 LUFS ref) en FLAC/MP3/Vorbis
     replaygain_track_peak   REAL CHECK (replaygain_track_peak IS NULL OR replaygain_track_peak > 0.0),
     normalized_gain_db      REAL,                       -- Ganancia unificada a -18 LUFS (R128 + 5.0 dB en Opus; RG2 directo en FLAC/MP3)
+    lufs_integrated         REAL,                       -- Sonoridad integrada ITU-R BS.1770-4 (LUFS)
+    peak_db                 REAL,                       -- Pico máximo aproximado (dBFS)
+    loudness_method         TEXT,                       -- Ej: 'lufs-18', 'r128_opus_plus_5db', 'replaygain_track'
     lrc_rel_posix_path      TEXT,                       -- Ruta POSIX relativa a MEDIA_ROOT del .lrc hermano si existe
     file_mtime_ns           INTEGER,                    -- Marca de tiempo en nanosegundos para escaneo incremental rápido
     is_available            INTEGER NOT NULL DEFAULT 1 CHECK (is_available IN (0, 1)),
@@ -525,6 +543,12 @@ CREATE INDEX IF NOT EXISTS idx_tracks_macro_genre
 
 CREATE INDEX IF NOT EXISTS idx_genres_macro_genre
     ON genres (macro_genre_slug);
+
+CREATE INDEX IF NOT EXISTS idx_track_genres_genre
+    ON track_genres (genre_id, track_id);
+
+CREATE INDEX IF NOT EXISTS idx_liked_tracks_liked_at
+    ON liked_tracks (liked_at_utc DESC);
 
 CREATE INDEX IF NOT EXISTS idx_track_tags_tag
     ON track_tags (tag_id, track_id);

@@ -8,6 +8,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from src.analytics.genre_normalizer import (
+    BASE_GENRES,
+    classify_macro_genre,
+    clean_raw_genres,
+    ensure_base_genres_seeded,
+    normalize_genre_text,
+    slugify_genre,
+    _match_text_to_macro_genre,
+)
 from src.importers.catalog_resolver import (
     compute_event_dedup_signature,
     get_or_create_device,
@@ -72,12 +81,14 @@ def get_library_summary(con: sqlite3.Connection) -> dict[str, int]:
     albums_count = int(con.execute("SELECT COUNT(*) FROM albums;").fetchone()[0])
     macro_genres_count = int(con.execute("SELECT COUNT(*) FROM macro_genres;").fetchone()[0])
     play_events_count = int(con.execute("SELECT COUNT(*) FROM play_events;").fetchone()[0])
+    liked_tracks_count = int(con.execute("SELECT COUNT(*) FROM liked_tracks;").fetchone()[0])
     return {
         "tracks_count": tracks_count,
         "playable_tracks_count": playable_tracks_count,
         "albums_count": albums_count,
         "macro_genres_count": macro_genres_count,
         "play_events_count": play_events_count,
+        "liked_tracks_count": liked_tracks_count,
     }
 
 
@@ -120,24 +131,37 @@ def _fetch_track_artists_map(con: sqlite3.Connection, track_ids: list[int]) -> d
     return result
 
 
-def _fetch_track_genres_map(con: sqlite3.Connection, track_ids: list[int]) -> dict[int, list[str]]:
+def _fetch_track_genre_items_map(
+    con: sqlite3.Connection, track_ids: list[int]
+) -> dict[int, list[dict[str, Any]]]:
     if not track_ids:
         return {}
     placeholders = ",".join("?" for _ in track_ids)
     rows = con.execute(
         f"""
-        SELECT tg.track_id, g.genre_name
+        SELECT tg.track_id, g.genre_id, g.genre_slug, g.genre_name
         FROM track_genres tg
         JOIN genres g ON g.genre_id = tg.genre_id
         WHERE tg.track_id IN ({placeholders})
-        ORDER BY tg.track_id ASC, g.genre_name ASC;
+        ORDER BY tg.track_id ASC, lower(g.genre_name) ASC, g.genre_id ASC;
         """,
         track_ids,
     ).fetchall()
-    result: dict[int, list[str]] = {}
+    result: dict[int, list[dict[str, Any]]] = {}
     for row in rows:
-        result.setdefault(int(row["track_id"]), []).append(str(row["genre_name"]))
+        result.setdefault(int(row["track_id"]), []).append(
+            {
+                "genre_id": int(row["genre_id"]),
+                "genre_slug": str(row["genre_slug"]),
+                "genre_name": str(row["genre_name"]),
+            }
+        )
     return result
+
+
+def _fetch_track_genres_map(con: sqlite3.Connection, track_ids: list[int]) -> dict[int, list[str]]:
+    items_map = _fetch_track_genre_items_map(con, track_ids)
+    return {tid: [item["genre_name"] for item in items] for tid, items in items_map.items()}
 
 
 def _fetch_best_audio_map(
@@ -227,7 +251,7 @@ def _hydrate_tracks(
 
     track_ids = [int(r["track_id"]) for r in rows]
     artists_map = _fetch_track_artists_map(con, track_ids)
-    genres_map = _fetch_track_genres_map(con, track_ids)
+    genre_items_map = _fetch_track_genre_items_map(con, track_ids)
     audio_map = _fetch_best_audio_map(con, track_ids, prefer_tier=prefer_tier)
     album_map = _fetch_canonical_album_map(con, track_ids)
 
@@ -253,6 +277,9 @@ def _hydrate_tracks(
                 replaygain_track_gain_db=af_row["replaygain_track_gain_db"],
                 normalized_gain_db=af_row["normalized_gain_db"],
                 replaygain_track_peak=af_row["replaygain_track_peak"],
+                lufs_integrated=af_row["lufs_integrated"],
+                peak_db=af_row["peak_db"],
+                loudness_method=af_row["loudness_method"],
                 eq_preamp_db=active_eq.preamp_db,
                 prevent_clipping=True,
             )
@@ -273,6 +300,9 @@ def _hydrate_tracks(
                 "replaygain_track_gain_db": af_row["replaygain_track_gain_db"],
                 "replaygain_track_peak": af_row["replaygain_track_peak"],
                 "normalized_gain_db": af_row["normalized_gain_db"],
+                "lufs_integrated": af_row["lufs_integrated"],
+                "peak_db": af_row["peak_db"],
+                "loudness_method": af_row["loudness_method"],
                 "gain": gain_spec.to_dict(),
                 "has_lrc": bool(af_row["lrc_rel_posix_path"] or row["has_synced_lrc"]),
                 "lrc_rel_posix_path": af_row["lrc_rel_posix_path"],
@@ -287,6 +317,9 @@ def _hydrate_tracks(
             if af_row is not None
             else (int(row["duration_ms_canonical"]) if row["duration_ms_canonical"] is not None else None)
         )
+
+        track_genre_items = genre_items_map.get(tid, [])
+        liked_at_utc = row["liked_at_utc"] if "liked_at_utc" in row.keys() else None
 
         items.append(
             {
@@ -303,10 +336,13 @@ def _hydrate_tracks(
                 "media_kind": str(row["media_kind"]),
                 "exclude_from_wrapped": bool(int(row["exclude_from_wrapped"])),
                 "exclude_from_stats": bool(int(row["exclude_from_wrapped"])),
+                "is_favorite": bool(liked_at_utc is not None),
+                "liked_at_utc": str(liked_at_utc) if liked_at_utc is not None else None,
                 "macro_genre_slug": row["macro_genre_slug"],
                 "macro_genre_name": row["macro_genre_name"],
                 "is_study_background": bool(int(row["is_study_background"] or 0)),
-                "genres": genres_map.get(tid, []),
+                "genres": [g["genre_name"] for g in track_genre_items],
+                "genre_items": track_genre_items,
                 "palette": _build_palette(row),
                 "audio_features": {
                     "bpm": round(float(row["bpm"]), 1) if row["bpm"] is not None else None,
@@ -332,6 +368,7 @@ _TRACK_SELECT_PREFIX = """
         SELECT
             t.track_id, t.canonical_title, t.original_release_year, t.duration_ms_canonical,
             t.language_code, t.cover_hash, t.macro_genre_slug, t.media_kind, t.exclude_from_wrapped,
+            lt.liked_at_utc,
             mg.display_name AS macro_genre_name,
             mg.is_study_background AS is_study_background,
             ca.dominant_hex, ca.accent_hex, ca.bg_dark_hex, ca.text_contrast_hex,
@@ -345,6 +382,7 @@ _TRACK_SELECT_PREFIX = """
                   AND (tl.is_synced_lrc = 1 OR tl.raw_lrc_text IS NOT NULL OR tl.plain_lyrics GLOB '*[[]*[0-9]:[0-9][0-9]*]*')
             ) AS has_synced_lrc
         FROM tracks t
+        LEFT JOIN liked_tracks lt ON lt.track_id = t.track_id
         LEFT JOIN macro_genres mg ON mg.macro_genre_slug = t.macro_genre_slug
         LEFT JOIN cover_artworks ca ON ca.cover_hash = t.cover_hash
         LEFT JOIN track_audio_features taf ON taf.track_id = t.track_id
@@ -402,6 +440,10 @@ def list_tracks(
     active_eq: EqProfileSpec,
     q: str | None = None,
     macro_genre: str | None = None,
+    genre_id: int | None = None,
+    genre: str | None = None,
+    untagged_only: bool = False,
+    favorites_only: bool = False,
     album_id: int | None = None,
     artist: str | None = None,
     album: str | None = None,
@@ -426,6 +468,38 @@ def list_tracks(
     if macro_genre and macro_genre.strip():
         where_clauses.append("t.macro_genre_slug = ?")
         params.append(macro_genre.strip())
+    if genre_id is not None:
+        where_clauses.append(
+            "EXISTS (SELECT 1 FROM track_genres tg WHERE tg.track_id = t.track_id AND tg.genre_id = ?)"
+        )
+        params.append(int(genre_id))
+    if genre and genre.strip():
+        g_clean = genre.strip()
+        if normalize_genre_text(g_clean) in ("untagged", "sin genero", "sin_genero"):
+            where_clauses.append(
+                "NOT EXISTS (SELECT 1 FROM track_genres tg WHERE tg.track_id = t.track_id)"
+            )
+        else:
+            g_slug = slugify_genre(g_clean)
+            where_clauses.append(
+                """
+                EXISTS (
+                    SELECT 1 FROM track_genres tg
+                    JOIN genres g ON g.genre_id = tg.genre_id
+                    WHERE tg.track_id = t.track_id
+                      AND (g.genre_slug = ? OR lower(g.genre_name) = lower(?))
+                )
+                """
+            )
+            params.extend([g_slug, g_clean])
+    if untagged_only:
+        where_clauses.append(
+            "NOT EXISTS (SELECT 1 FROM track_genres tg WHERE tg.track_id = t.track_id)"
+        )
+    if favorites_only:
+        where_clauses.append(
+            "EXISTS (SELECT 1 FROM liked_tracks lt2 WHERE lt2.track_id = t.track_id)"
+        )
     if album_id is not None:
         where_clauses.append(
             "EXISTS (SELECT 1 FROM album_tracks at WHERE at.track_id = t.track_id AND at.album_id = ?)"
@@ -507,26 +581,7 @@ def list_tracks(
 
     rows = con.execute(
         f"""
-        SELECT
-            t.track_id, t.canonical_title, t.original_release_year, t.duration_ms_canonical,
-            t.language_code, t.cover_hash, t.macro_genre_slug, t.media_kind, t.exclude_from_wrapped,
-            mg.display_name AS macro_genre_name,
-            mg.is_study_background AS is_study_background,
-            ca.dominant_hex, ca.accent_hex, ca.bg_dark_hex, ca.text_contrast_hex,
-            taf.bpm, taf.bpm_confidence, taf.camelot_code, taf.key_confidence,
-            taf.energy_normalized, taf.dynamic_range_lu,
-            ck.musical_key_name,
-            EXISTS(SELECT 1 FROM track_lyrics tl WHERE tl.track_id = t.track_id) AS has_any_lyrics,
-            EXISTS(
-                SELECT 1 FROM track_lyrics tl
-                WHERE tl.track_id = t.track_id
-                  AND (tl.is_synced_lrc = 1 OR tl.raw_lrc_text IS NOT NULL OR tl.plain_lyrics GLOB '*[[]*[0-9]:[0-9][0-9]*]*')
-            ) AS has_synced_lrc
-        FROM tracks t
-        LEFT JOIN macro_genres mg ON mg.macro_genre_slug = t.macro_genre_slug
-        LEFT JOIN cover_artworks ca ON ca.cover_hash = t.cover_hash
-        LEFT JOIN track_audio_features taf ON taf.track_id = t.track_id
-        LEFT JOIN camelot_keys ck ON ck.camelot_code = taf.camelot_code
+        {_TRACK_SELECT_PREFIX}
         WHERE {where_sql}
         ORDER BY {order_sql}
         LIMIT ? OFFSET ?;
@@ -609,10 +664,26 @@ def get_library_facets(
     min_bpm = bpm_row["min_bpm"] if bpm_row is not None else None
     max_bpm = bpm_row["max_bpm"] if bpm_row is not None else None
 
+    genres_where = (
+        "WHERE EXISTS (SELECT 1 FROM audio_files af WHERE af.track_id = tg.track_id AND af.is_available = 1)"
+        if playable_only
+        else ""
+    )
+    genre_rows = con.execute(
+        f"""
+        SELECT DISTINCT g.genre_name
+        FROM track_genres tg
+        JOIN genres g ON g.genre_id = tg.genre_id
+        {genres_where}
+        ORDER BY lower(g.genre_name) ASC, g.genre_name ASC;
+        """
+    ).fetchall()
+
     return {
         "artists": [str(r["canonical_name"]) for r in artist_rows],
         "albums": [str(r["album_title"]) for r in album_rows],
         "camelot_keys": [str(r["camelot_code"]) for r in camelot_rows],
+        "genres": [str(r["genre_name"]) for r in genre_rows],
         "bpm_range": {
             "min": round(float(min_bpm), 1) if min_bpm is not None else None,
             "max": round(float(max_bpm), 1) if max_bpm is not None else None,
@@ -667,27 +738,8 @@ def get_track_detail(
 ) -> dict[str, Any] | None:
     """Devuelve el detalle completo de una pista canónica por track_id."""
     row = con.execute(
-        """
-        SELECT
-            t.track_id, t.canonical_title, t.original_release_year, t.duration_ms_canonical,
-            t.language_code, t.cover_hash, t.macro_genre_slug, t.media_kind, t.exclude_from_wrapped,
-            mg.display_name AS macro_genre_name,
-            mg.is_study_background AS is_study_background,
-            ca.dominant_hex, ca.accent_hex, ca.bg_dark_hex, ca.text_contrast_hex,
-            taf.bpm, taf.bpm_confidence, taf.camelot_code, taf.key_confidence,
-            taf.energy_normalized, taf.dynamic_range_lu,
-            ck.musical_key_name,
-            EXISTS(SELECT 1 FROM track_lyrics tl WHERE tl.track_id = t.track_id) AS has_any_lyrics,
-            EXISTS(
-                SELECT 1 FROM track_lyrics tl
-                WHERE tl.track_id = t.track_id
-                  AND (tl.is_synced_lrc = 1 OR tl.raw_lrc_text IS NOT NULL OR tl.plain_lyrics GLOB '*[[]*[0-9]:[0-9][0-9]*]*')
-            ) AS has_synced_lrc
-        FROM tracks t
-        LEFT JOIN macro_genres mg ON mg.macro_genre_slug = t.macro_genre_slug
-        LEFT JOIN cover_artworks ca ON ca.cover_hash = t.cover_hash
-        LEFT JOIN track_audio_features taf ON taf.track_id = t.track_id
-        LEFT JOIN camelot_keys ck ON ck.camelot_code = taf.camelot_code
+        f"""
+        {_TRACK_SELECT_PREFIX}
         WHERE t.track_id = ?
         LIMIT 1;
         """,
@@ -816,7 +868,8 @@ def get_audio_file_record(con: sqlite3.Connection, audio_file_id: int) -> dict[s
         SELECT audio_file_id, track_id, album_id, storage_tier, relative_posix_path,
                file_size_bytes, codec, bitrate_kbps, sample_rate_hz, bit_depth,
                channels, duration_ms, r128_track_gain_db, replaygain_track_gain_db,
-               replaygain_track_peak, normalized_gain_db, lrc_rel_posix_path, is_available
+               replaygain_track_peak, normalized_gain_db, lufs_integrated, peak_db,
+               loudness_method, lrc_rel_posix_path, is_available
         FROM audio_files
         WHERE audio_file_id = ?
         LIMIT 1;
@@ -1133,3 +1186,624 @@ def list_recent_play_events(con: sqlite3.Connection, *, limit: int = 20) -> list
         }
         for r in rows
     ]
+
+
+_BASE_GENRE_SLUGS: frozenset[str] = frozenset(slug for slug, _, _ in BASE_GENRES)
+
+
+def list_genres(con: sqlite3.Connection) -> dict[str, Any]:
+    """Lista géneros 3NF con conteos reales de pistas y pistas Sin género."""
+    existing_slugs = {
+        str(r[0]) for r in con.execute("SELECT genre_slug FROM genres;").fetchall()
+    }
+    if not _BASE_GENRE_SLUGS.issubset(existing_slugs):
+        with con:
+            ensure_base_genres_seeded(con)
+
+    rows = con.execute(
+        """
+        SELECT
+            g.genre_id,
+            g.genre_slug,
+            g.genre_name,
+            g.macro_genre_slug,
+            COUNT(DISTINCT tg.track_id) AS track_count,
+            COUNT(
+                DISTINCT CASE
+                    WHEN EXISTS (
+                        SELECT 1 FROM audio_files af
+                        WHERE af.track_id = tg.track_id AND af.is_available = 1
+                    ) THEN tg.track_id
+                END
+            ) AS playable_track_count
+        FROM genres g
+        LEFT JOIN track_genres tg ON tg.genre_id = g.genre_id
+        GROUP BY g.genre_id
+        ORDER BY playable_track_count DESC, lower(g.genre_name) ASC, g.genre_id ASC;
+        """
+    ).fetchall()
+
+    untagged_playable_count = int(
+        con.execute(
+            """
+            SELECT COUNT(DISTINCT t.track_id)
+            FROM tracks t
+            WHERE EXISTS (
+                SELECT 1 FROM audio_files af
+                WHERE af.track_id = t.track_id AND af.is_available = 1
+            )
+              AND NOT EXISTS (
+                SELECT 1 FROM track_genres tg
+                WHERE tg.track_id = t.track_id
+            );
+            """
+        ).fetchone()[0]
+    )
+
+    favorites_playable_count = int(
+        con.execute(
+            """
+            SELECT COUNT(DISTINCT lt.track_id)
+            FROM liked_tracks lt
+            WHERE EXISTS (
+                SELECT 1 FROM audio_files af
+                WHERE af.track_id = lt.track_id AND af.is_available = 1
+            );
+            """
+        ).fetchone()[0]
+    )
+
+    return {
+        "items": [
+            {
+                "genre_id": int(r["genre_id"]),
+                "genre_slug": str(r["genre_slug"]),
+                "genre_name": str(r["genre_name"]),
+                "macro_genre_slug": r["macro_genre_slug"],
+                "track_count": int(r["track_count"]),
+                "playable_track_count": int(r["playable_track_count"]),
+            }
+            for r in rows
+        ],
+        "untagged_playable_count": untagged_playable_count,
+        "favorites_playable_count": favorites_playable_count,
+    }
+
+
+def create_genre(con: sqlite3.Connection, name: str) -> dict[str, Any]:
+    """Crea o recupera de forma idempotente un género personalizado limpio."""
+    cleaned_list = clean_raw_genres([name])
+    if not cleaned_list:
+        raise ValueError("Nombre de género inválido o vacío (ej. evita 'Otro' o etiquetas vacías).")
+    clean_name = cleaned_list[0]
+    slug = slugify_genre(clean_name)
+
+    existing = con.execute(
+        """
+        SELECT genre_id, genre_slug, genre_name, macro_genre_slug
+        FROM genres
+        WHERE genre_slug = ? OR lower(genre_name) = lower(?)
+        LIMIT 1;
+        """,
+        (slug, clean_name),
+    ).fetchone()
+    if existing is not None:
+        return {
+            "genre_id": int(existing["genre_id"]),
+            "genre_slug": str(existing["genre_slug"]),
+            "genre_name": str(existing["genre_name"]),
+            "macro_genre_slug": existing["macro_genre_slug"],
+            "created": False,
+        }
+
+    inferred_macro = _match_text_to_macro_genre(normalize_genre_text(clean_name))
+    with con:
+        cur = con.execute(
+            """
+            INSERT INTO genres (genre_slug, genre_name, macro_genre_slug)
+            VALUES (?, ?, ?);
+            """,
+            (slug, clean_name, inferred_macro),
+        )
+        genre_id = int(cur.lastrowid)
+
+    return {
+        "genre_id": genre_id,
+        "genre_slug": slug,
+        "genre_name": clean_name,
+        "macro_genre_slug": inferred_macro,
+        "created": True,
+    }
+
+
+def batch_update_track_genres(
+    con: sqlite3.Connection,
+    *,
+    track_ids: list[int],
+    add_genre_ids: list[int] | None = None,
+    remove_genre_ids: list[int] | None = None,
+    add_genre_names: list[str] | None = None,
+    remove_genre_names: list[str] | None = None,
+) -> dict[str, Any]:
+    """Asigna o retira múltiples géneros a la vez sobre un lote de pistas en 3FN."""
+    unique_tids = sorted({int(t) for t in track_ids if int(t) > 0})
+    if not unique_tids:
+        raise ValueError("Debes seleccionar al menos una pista válida.")
+
+    placeholders = ",".join("?" for _ in unique_tids)
+    existing_tids = {
+        int(r[0])
+        for r in con.execute(
+            f"SELECT track_id FROM tracks WHERE track_id IN ({placeholders});",
+            unique_tids,
+        ).fetchall()
+    }
+    missing = [tid for tid in unique_tids if tid not in existing_tids]
+    if missing:
+        raise LookupError(f"Pistas no encontradas: {missing}")
+
+    resolved_add_ids: set[int] = {int(g) for g in (add_genre_ids or []) if int(g) > 0}
+    resolved_remove_ids: set[int] = {int(g) for g in (remove_genre_ids or []) if int(g) > 0}
+
+    for g_name in add_genre_names or []:
+        if str(g_name).strip():
+            created = create_genre(con, str(g_name))
+            resolved_add_ids.add(int(created["genre_id"]))
+
+    for g_name in remove_genre_names or []:
+        cleaned = str(g_name).strip()
+        if not cleaned:
+            continue
+        slug = slugify_genre(cleaned)
+        row = con.execute(
+            "SELECT genre_id FROM genres WHERE genre_slug = ? OR lower(genre_name) = lower(?) LIMIT 1;",
+            (slug, cleaned),
+        ).fetchone()
+        if row is not None:
+            resolved_remove_ids.add(int(row["genre_id"]))
+
+    if resolved_add_ids:
+        add_ph = ",".join("?" for _ in resolved_add_ids)
+        found_add = {
+            int(r[0])
+            for r in con.execute(
+                f"SELECT genre_id FROM genres WHERE genre_id IN ({add_ph});",
+                sorted(resolved_add_ids),
+            ).fetchall()
+        }
+        if len(found_add) != len(resolved_add_ids):
+            raise LookupError("Alguno de los géneros a añadir no existe.")
+
+    # Si un género está en ambos conjuntos, la eliminación explícita no choca; priorizar añadir si no se pide quitar
+    effective_remove_ids = sorted(resolved_remove_ids - resolved_add_ids)
+    effective_add_ids = sorted(resolved_add_ids)
+
+    added_links = 0
+    removed_links = 0
+
+    with con:
+        for tid in unique_tids:
+            for gid in effective_add_ids:
+                cur = con.execute(
+                    "INSERT OR IGNORE INTO track_genres (track_id, genre_id) VALUES (?, ?);",
+                    (tid, gid),
+                )
+                added_links += int(cur.rowcount)
+            for gid in effective_remove_ids:
+                cur = con.execute(
+                    "DELETE FROM track_genres WHERE track_id = ? AND genre_id = ?;",
+                    (tid, gid),
+                )
+                removed_links += int(cur.rowcount)
+
+            # Sincronizar macro_genre_slug con los géneros vigentes de la pista
+            rem_names = [
+                str(r[0])
+                for r in con.execute(
+                    """
+                    SELECT g.genre_name
+                    FROM track_genres tg
+                    JOIN genres g ON g.genre_id = tg.genre_id
+                    WHERE tg.track_id = ?
+                    ORDER BY g.genre_id ASC;
+                    """,
+                    (tid,),
+                ).fetchall()
+            ]
+            if rem_names:
+                macro = classify_macro_genre(rem_names, con=con)
+                con.execute(
+                    "UPDATE tracks SET macro_genre_slug = ? WHERE track_id = ?;",
+                    (macro if macro != "otro" else None, tid),
+                )
+            else:
+                con.execute(
+                    "UPDATE tracks SET macro_genre_slug = NULL WHERE track_id = ?;",
+                    (tid,),
+                )
+
+    updated_map = _fetch_track_genre_items_map(con, unique_tids)
+    return {
+        "tracks_affected": len(unique_tids),
+        "added_links": added_links,
+        "removed_links": removed_links,
+        "updated_tracks": [
+            {
+                "track_id": tid,
+                "genres": [item["genre_name"] for item in updated_map.get(tid, [])],
+                "genre_items": updated_map.get(tid, []),
+            }
+            for tid in unique_tids
+        ],
+    }
+
+
+def set_track_favorite(
+    con: sqlite3.Connection,
+    track_id: int,
+    *,
+    is_favorite: bool | None = None,
+) -> dict[str, Any] | None:
+    """Marca, desmarca o alterna una pista en liked_tracks de forma persistente."""
+    row = con.execute(
+        """
+        SELECT t.track_id, t.canonical_title, lt.liked_at_utc
+        FROM tracks t
+        LEFT JOIN liked_tracks lt ON lt.track_id = t.track_id
+        WHERE t.track_id = ?
+        LIMIT 1;
+        """,
+        (track_id,),
+    ).fetchone()
+    if row is None:
+        return None
+
+    currently_fav = row["liked_at_utc"] is not None
+    target_fav = (not currently_fav) if is_favorite is None else bool(is_favorite)
+
+    with con:
+        if target_fav:
+            con.execute(
+                """
+                INSERT INTO liked_tracks (track_id, liked_at_utc)
+                VALUES (?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+                ON CONFLICT(track_id) DO NOTHING;
+                """,
+                (track_id,),
+            )
+        else:
+            con.execute("DELETE FROM liked_tracks WHERE track_id = ?;", (track_id,))
+
+    after_row = con.execute(
+        "SELECT liked_at_utc FROM liked_tracks WHERE track_id = ? LIMIT 1;",
+        (track_id,),
+    ).fetchone()
+    favorites_count = int(con.execute("SELECT COUNT(*) FROM liked_tracks;").fetchone()[0])
+
+    return {
+        "track_id": int(row["track_id"]),
+        "title": str(row["canonical_title"]),
+        "is_favorite": after_row is not None,
+        "liked_at_utc": str(after_row["liked_at_utc"]) if after_row is not None else None,
+        "favorites_count": favorites_count,
+    }
+
+
+def get_wrapped_stats(con: sqlite3.Connection) -> dict[str, Any]:
+    """Calcula métricas locales reales para DJUTA Wrapped desde SQLite."""
+    total_tracks = int(
+        con.execute(
+            "SELECT COUNT(DISTINCT track_id) FROM audio_files WHERE is_available = 1;"
+        ).fetchone()[0]
+    )
+    total_tracks_catalog = int(con.execute("SELECT COUNT(*) FROM tracks;").fetchone()[0])
+    total_audio_files = int(
+        con.execute("SELECT COUNT(*) FROM audio_files WHERE is_available = 1;").fetchone()[0]
+    )
+    lufs_analyzed_tracks = int(
+        con.execute(
+            """
+            SELECT COUNT(DISTINCT track_id)
+            FROM audio_files
+            WHERE is_available = 1
+              AND (loudness_method = 'lufs-18' OR lufs_integrated IS NOT NULL);
+            """
+        ).fetchone()[0]
+    )
+    favorites_count = int(con.execute("SELECT COUNT(*) FROM liked_tracks;").fetchone()[0])
+
+    loud_row = con.execute(
+        """
+        SELECT
+            COUNT(*) AS files_count,
+            AVG(lufs_integrated) AS avg_lufs,
+            AVG(normalized_gain_db) AS avg_gain,
+            SUM(
+                CASE
+                    WHEN peak_db IS NOT NULL AND normalized_gain_db IS NOT NULL
+                         AND (peak_db + normalized_gain_db) <= -0.99
+                         AND loudness_method = 'lufs-18'
+                         AND (-18.0 - lufs_integrated) > (normalized_gain_db + 0.05)
+                    THEN 1 ELSE 0
+                END
+            ) AS clipping_protected_count
+        FROM audio_files
+        WHERE is_available = 1 AND lufs_integrated IS NOT NULL;
+        """
+    ).fetchone()
+
+    play_agg = con.execute(
+        """
+        SELECT
+            SUM(CASE WHEN include_in_wrapped = 1 AND media_kind = 'music' THEN 1 ELSE 0 END) AS total_plays,
+            SUM(CASE WHEN include_in_wrapped = 1 AND media_kind = 'music' AND is_qualified_play = 1 THEN 1 ELSE 0 END) AS qualified_plays,
+            COALESCE(SUM(CASE WHEN include_in_wrapped = 1 AND media_kind = 'music' THEN ms_played ELSE 0 END), 0) AS total_ms,
+            COALESCE(SUM(CASE WHEN include_in_wrapped = 0 THEN ms_played ELSE 0 END), 0) AS excluded_ms
+        FROM v_play_events_enriched;
+        """
+    ).fetchone()
+
+    total_plays = int(play_agg["total_plays"] or 0)
+    qualified_plays = int(play_agg["qualified_plays"] or 0)
+    total_ms = int(play_agg["total_ms"] or 0)
+    excluded_ms = int(play_agg["excluded_ms"] or 0)
+
+    top_artist_rows = con.execute(
+        """
+        WITH playable_tracks AS (
+            SELECT DISTINCT track_id FROM audio_files WHERE is_available = 1
+        ),
+        track_plays AS (
+            SELECT
+                e.track_id,
+                COUNT(*) AS play_count,
+                COALESCE(SUM(e.ms_played), 0) AS ms_played
+            FROM v_play_events_enriched e
+            WHERE e.include_in_wrapped = 1 AND e.media_kind = 'music'
+            GROUP BY e.track_id
+        )
+        SELECT
+            ar.artist_id,
+            ar.canonical_name AS artist_name,
+            COUNT(DISTINCT pt.track_id) AS track_count,
+            COALESCE(SUM(tp.play_count), 0) AS play_count,
+            COALESCE(SUM(tp.ms_played), 0) AS ms_played
+        FROM artists ar
+        JOIN track_artists ta ON ta.artist_id = ar.artist_id AND ta.artist_role = 'primary'
+        JOIN playable_tracks pt ON pt.track_id = ta.track_id
+        LEFT JOIN track_plays tp ON tp.track_id = pt.track_id
+        WHERE ar.exclude_from_wrapped = 0
+        GROUP BY ar.artist_id
+        ORDER BY play_count DESC, ms_played DESC, track_count DESC, lower(ar.canonical_name) ASC
+        LIMIT 10;
+        """
+    ).fetchall()
+
+    top_track_rows = con.execute(
+        """
+        WITH track_plays AS (
+            SELECT
+                e.track_id,
+                COUNT(*) AS play_count,
+                COALESCE(SUM(e.ms_played), 0) AS ms_played
+            FROM v_play_events_enriched e
+            WHERE e.include_in_wrapped = 1 AND e.media_kind = 'music'
+            GROUP BY e.track_id
+        )
+        SELECT
+            t.track_id,
+            t.canonical_title AS title,
+            COALESCE((
+                SELECT ar.canonical_name
+                FROM track_artists ta
+                JOIN artists ar ON ar.artist_id = ta.artist_id
+                WHERE ta.track_id = t.track_id AND ta.artist_role = 'primary'
+                ORDER BY ta.billing_order ASC LIMIT 1
+            ), 'Unknown Artist') AS artist_name,
+            tp.play_count,
+            tp.ms_played,
+            CASE WHEN lt.track_id IS NOT NULL THEN 1 ELSE 0 END AS is_favorite
+        FROM track_plays tp
+        JOIN tracks t ON t.track_id = tp.track_id
+        LEFT JOIN liked_tracks lt ON lt.track_id = t.track_id
+        ORDER BY tp.play_count DESC, tp.ms_played DESC, lower(t.canonical_title) ASC
+        LIMIT 10;
+        """
+    ).fetchall()
+
+    genre_rows = con.execute(
+        """
+        WITH playable_tracks AS (
+            SELECT DISTINCT track_id FROM audio_files WHERE is_available = 1
+        ),
+        track_plays AS (
+            SELECT
+                e.track_id,
+                COUNT(*) AS play_count,
+                COALESCE(SUM(e.ms_played), 0) AS ms_played
+            FROM v_play_events_enriched e
+            WHERE e.include_in_wrapped = 1 AND e.media_kind = 'music'
+            GROUP BY e.track_id
+        )
+        SELECT
+            g.genre_id,
+            g.genre_slug,
+            g.genre_name,
+            COUNT(DISTINCT pt.track_id) AS track_count,
+            COALESCE(SUM(tp.play_count), 0) AS play_count,
+            COALESCE(SUM(tp.ms_played), 0) AS ms_played
+        FROM genres g
+        JOIN track_genres tg ON tg.genre_id = g.genre_id
+        JOIN playable_tracks pt ON pt.track_id = tg.track_id
+        LEFT JOIN track_plays tp ON tp.track_id = pt.track_id
+        GROUP BY g.genre_id
+        ORDER BY track_count DESC, play_count DESC, lower(g.genre_name) ASC;
+        """
+    ).fetchall()
+
+    untagged_tracks_count = int(
+        con.execute(
+            """
+            SELECT COUNT(DISTINCT af.track_id)
+            FROM audio_files af
+            WHERE af.is_available = 1
+              AND NOT EXISTS (SELECT 1 FROM track_genres tg WHERE tg.track_id = af.track_id);
+            """
+        ).fetchone()[0]
+    )
+    multi_genre_tracks_count = int(
+        con.execute(
+            """
+            SELECT COUNT(*)
+            FROM (
+                SELECT tg.track_id
+                FROM track_genres tg
+                WHERE EXISTS (
+                    SELECT 1 FROM audio_files af
+                    WHERE af.track_id = tg.track_id AND af.is_available = 1
+                )
+                GROUP BY tg.track_id
+                HAVING COUNT(DISTINCT tg.genre_id) >= 2
+            );
+            """
+        ).fetchone()[0]
+    )
+
+    bpm_summary_row = con.execute(
+        """
+        SELECT
+            COUNT(*) AS analyzed_count,
+            AVG(taf.bpm) AS avg_bpm,
+            MIN(taf.bpm) AS min_bpm,
+            MAX(taf.bpm) AS max_bpm,
+            SUM(CASE WHEN taf.bpm < 90.0 THEN 1 ELSE 0 END) AS b_lt90,
+            SUM(CASE WHEN taf.bpm >= 90.0 AND taf.bpm < 105.0 THEN 1 ELSE 0 END) AS b_90_104,
+            SUM(CASE WHEN taf.bpm >= 105.0 AND taf.bpm < 120.0 THEN 1 ELSE 0 END) AS b_105_119,
+            SUM(CASE WHEN taf.bpm >= 120.0 AND taf.bpm < 135.0 THEN 1 ELSE 0 END) AS b_120_134,
+            SUM(CASE WHEN taf.bpm >= 135.0 AND taf.bpm < 150.0 THEN 1 ELSE 0 END) AS b_135_149,
+            SUM(CASE WHEN taf.bpm >= 150.0 THEN 1 ELSE 0 END) AS b_150_plus
+        FROM track_audio_features taf
+        WHERE taf.bpm IS NOT NULL
+          AND EXISTS (
+              SELECT 1 FROM audio_files af
+              WHERE af.track_id = taf.track_id AND af.is_available = 1
+          );
+        """
+    ).fetchone()
+
+    camelot_rows = con.execute(
+        """
+        SELECT
+            ck.camelot_code,
+            ck.musical_key_name,
+            COUNT(DISTINCT taf.track_id) AS track_count
+        FROM track_audio_features taf
+        JOIN camelot_keys ck ON ck.camelot_code = taf.camelot_code
+        WHERE EXISTS (
+            SELECT 1 FROM audio_files af
+            WHERE af.track_id = taf.track_id AND af.is_available = 1
+        )
+        GROUP BY ck.camelot_code
+        ORDER BY track_count DESC, ck.wheel_number ASC, ck.wheel_letter ASC;
+        """
+    ).fetchall()
+
+    lufs_cov = round((lufs_analyzed_tracks * 100.0) / total_tracks, 1) if total_tracks > 0 else 0.0
+    bpm_analyzed = int(bpm_summary_row["analyzed_count"] or 0) if bpm_summary_row is not None else 0
+
+    bpm_buckets = [
+        {"label": "< 90", "min_bpm": 0, "max_bpm": 89, "track_count": int(bpm_summary_row["b_lt90"] or 0)},
+        {"label": "90–104", "min_bpm": 90, "max_bpm": 104, "track_count": int(bpm_summary_row["b_90_104"] or 0)},
+        {"label": "105–119", "min_bpm": 105, "max_bpm": 119, "track_count": int(bpm_summary_row["b_105_119"] or 0)},
+        {"label": "120–134", "min_bpm": 120, "max_bpm": 134, "track_count": int(bpm_summary_row["b_120_134"] or 0)},
+        {"label": "135–149", "min_bpm": 135, "max_bpm": 149, "track_count": int(bpm_summary_row["b_135_149"] or 0)},
+        {"label": "150+", "min_bpm": 150, "max_bpm": 300, "track_count": int(bpm_summary_row["b_150_plus"] or 0)},
+    ]
+
+    return {
+        "overview": {
+            "total_tracks": total_tracks,
+            "total_tracks_catalog": total_tracks_catalog,
+            "total_audio_files": total_audio_files,
+            "lufs_analyzed_tracks": lufs_analyzed_tracks,
+            "lufs_coverage_pct": lufs_cov,
+            "favorites_count": favorites_count,
+            "total_plays": total_plays,
+            "qualified_plays": qualified_plays,
+            "total_listening_seconds": round(total_ms / 1000.0, 1),
+            "total_listening_minutes": round(total_ms / 60000.0, 1),
+            "total_listening_hours": round(total_ms / 3600000.0, 2),
+            "excluded_study_minutes": round(excluded_ms / 60000.0, 1),
+        },
+        "loudness_summary": {
+            "target_lufs": -18.0,
+            "analyzed_files": int(loud_row["files_count"] or 0) if loud_row is not None else 0,
+            "avg_lufs_integrated": round(float(loud_row["avg_lufs"]), 2)
+            if (loud_row is not None and loud_row["avg_lufs"] is not None)
+            else None,
+            "avg_gain_db": round(float(loud_row["avg_gain"]), 2)
+            if (loud_row is not None and loud_row["avg_gain"] is not None)
+            else None,
+            "clipping_protected_count": int(loud_row["clipping_protected_count"] or 0)
+            if loud_row is not None
+            else 0,
+        },
+        "top_artists": [
+            {
+                "artist_id": int(r["artist_id"]),
+                "artist_name": str(r["artist_name"]),
+                "track_count": int(r["track_count"]),
+                "play_count": int(r["play_count"]),
+                "listening_minutes": round(float(r["ms_played"]) / 60000.0, 1),
+            }
+            for r in top_artist_rows
+        ],
+        "top_tracks": [
+            {
+                "track_id": int(r["track_id"]),
+                "title": str(r["title"]),
+                "artist_name": str(r["artist_name"]),
+                "play_count": int(r["play_count"]),
+                "listening_minutes": round(float(r["ms_played"]) / 60000.0, 1),
+                "is_favorite": bool(int(r["is_favorite"])),
+            }
+            for r in top_track_rows
+        ],
+        "genre_distribution": [
+            {
+                "genre_id": int(r["genre_id"]),
+                "genre_slug": str(r["genre_slug"]),
+                "genre_name": str(r["genre_name"]),
+                "track_count": int(r["track_count"]),
+                "play_count": int(r["play_count"]),
+                "listening_minutes": round(float(r["ms_played"]) / 60000.0, 1),
+                "pct_of_library": round((int(r["track_count"]) * 100.0) / total_tracks, 1)
+                if total_tracks > 0
+                else 0.0,
+            }
+            for r in genre_rows
+        ],
+        "untagged_tracks_count": untagged_tracks_count,
+        "multi_genre_tracks_count": multi_genre_tracks_count,
+        "bpm_distribution": {
+            "analyzed_count": bpm_analyzed,
+            "avg_bpm": round(float(bpm_summary_row["avg_bpm"]), 1)
+            if (bpm_summary_row is not None and bpm_summary_row["avg_bpm"] is not None)
+            else None,
+            "min_bpm": round(float(bpm_summary_row["min_bpm"]), 1)
+            if (bpm_summary_row is not None and bpm_summary_row["min_bpm"] is not None)
+            else None,
+            "max_bpm": round(float(bpm_summary_row["max_bpm"]), 1)
+            if (bpm_summary_row is not None and bpm_summary_row["max_bpm"] is not None)
+            else None,
+            "buckets": bpm_buckets,
+        },
+        "camelot_distribution": [
+            {
+                "camelot_code": str(r["camelot_code"]),
+                "musical_key_name": str(r["musical_key_name"]),
+                "track_count": int(r["track_count"]),
+            }
+            for r in camelot_rows
+        ],
+    }

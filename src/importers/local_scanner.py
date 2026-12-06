@@ -1019,3 +1019,126 @@ def scan_library(
         lrc_linked=lrc_linked,
         analysis_batch=analysis_batch,
     )
+
+
+def cleanup_orphan_records(
+    con: sqlite3.Connection,
+    media_root: Path,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Compara registros de audio_files contra disco y limpia solo huérfanos sin tocar archivos reales."""
+    resolved_root = media_root.resolve()
+    disk_files_count = 0
+    if resolved_root.exists():
+        disk_files_count = sum(
+            1
+            for p in resolved_root.rglob("*")
+            if p.is_file() and p.suffix.lower() in SUPPORTED_AUDIO_EXTENSIONS
+        )
+
+    audio_rows = con.execute(
+        """
+        SELECT audio_file_id, track_id, relative_posix_path
+        FROM audio_files
+        ORDER BY audio_file_id ASC;
+        """
+    ).fetchall()
+
+    audio_files_before = len(audio_rows)
+    tracks_before = int(con.execute("SELECT COUNT(*) FROM tracks;").fetchone()[0])
+
+    orphan_af_ids: list[int] = []
+    removed_paths: list[str] = []
+    surviving_af_by_track: dict[int, int] = {}
+    affected_track_ids: set[int] = set()
+
+    for row in audio_rows:
+        af_id = int(row["audio_file_id"])
+        tid = int(row["track_id"])
+        rel_posix = str(row["relative_posix_path"] or "").strip()
+        is_valid_on_disk = False
+        if rel_posix and not rel_posix.startswith("/") and "\\" not in rel_posix:
+            candidate = (resolved_root / Path(*rel_posix.split("/"))).resolve()
+            try:
+                candidate.relative_to(resolved_root)
+                is_valid_on_disk = candidate.is_file()
+            except ValueError:
+                is_valid_on_disk = False
+
+        if is_valid_on_disk:
+            surviving_af_by_track[tid] = surviving_af_by_track.get(tid, 0) + 1
+        else:
+            orphan_af_ids.append(af_id)
+            removed_paths.append(rel_posix)
+            affected_track_ids.add(tid)
+
+    # También revisar tracks sin ningún audio_file asociado
+    tracks_without_af_rows = con.execute(
+        """
+        SELECT t.track_id
+        FROM tracks t
+        WHERE NOT EXISTS (SELECT 1 FROM audio_files af WHERE af.track_id = t.track_id);
+        """
+    ).fetchall()
+    for row in tracks_without_af_rows:
+        affected_track_ids.add(int(row["track_id"]))
+
+    orphan_track_ids: list[int] = []
+    tracks_kept_for_history = 0
+    for tid in sorted(affected_track_ids):
+        if surviving_af_by_track.get(tid, 0) > 0:
+            continue
+        has_history = (
+            con.execute("SELECT 1 FROM play_events WHERE track_id = ? LIMIT 1;", (tid,)).fetchone()
+            is not None
+        )
+        has_ext = (
+            con.execute(
+                "SELECT 1 FROM track_external_ids WHERE track_id = ? AND provider != 'pano_signature' LIMIT 1;",
+                (tid,),
+            ).fetchone()
+            is not None
+        )
+        if has_history or has_ext:
+            tracks_kept_for_history += 1
+        else:
+            orphan_track_ids.append(tid)
+
+    if not dry_run and (orphan_af_ids or orphan_track_ids):
+        with con:
+            if orphan_af_ids:
+                con.executemany(
+                    "DELETE FROM audio_files WHERE audio_file_id = ?;",
+                    [(af_id,) for af_id in orphan_af_ids],
+                )
+            if orphan_track_ids:
+                con.executemany(
+                    "DELETE FROM tracks WHERE track_id = ?;",
+                    [(tid,) for tid in orphan_track_ids],
+                )
+
+    audio_files_after = (
+        audio_files_before - len(orphan_af_ids)
+        if dry_run
+        else int(con.execute("SELECT COUNT(*) FROM audio_files;").fetchone()[0])
+    )
+    tracks_after = (
+        tracks_before - len(orphan_track_ids)
+        if dry_run
+        else int(con.execute("SELECT COUNT(*) FROM tracks;").fetchone()[0])
+    )
+
+    return {
+        "dry_run": bool(dry_run),
+        "media_root": str(resolved_root),
+        "disk_files_count": disk_files_count,
+        "audio_files_before": audio_files_before,
+        "audio_files_after": audio_files_after,
+        "tracks_before": tracks_before,
+        "tracks_after": tracks_after,
+        "orphan_audio_files_removed": len(orphan_af_ids),
+        "orphan_tracks_removed": len(orphan_track_ids),
+        "tracks_kept_for_history": tracks_kept_for_history,
+        "removed_paths": removed_paths,
+    }
