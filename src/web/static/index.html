@@ -149,6 +149,19 @@
   <main class="stage-grid" id="stage-grid">
     <!-- Zona izquierda: Canción actual + visualizador ligero -->
     <section class="zone zone-current" id="zone-current" aria-label="Canción actual">
+      <div class="zone-current-topbar">
+        <button
+          type="button"
+          class="quick-queue-toggle-btn"
+          id="btn-quick-queue"
+          aria-expanded="false"
+          aria-controls="quick-queue-panel"
+          title="Abrir o cerrar lista rápida de canciones"
+        >
+          ☰ Lista rápida
+        </button>
+      </div>
+
       <div class="cover-frame">
         <img id="current-cover" class="cover-img hidden" alt="Carátula actual" />
         <div id="current-cover-fallback" class="cover-fallback" aria-hidden="true">
@@ -278,8 +291,32 @@
         />
         <span class="vol-pct" id="vol-pct">90%</span>
       </div>
+
+      <button
+        type="button"
+        class="top-btn expand-player-btn is-active"
+        id="btn-expand-player"
+        title="Alternar entre Biblioteca y vista ampliada de Reproductor"
+        aria-label="Alternar Vista grande"
+        aria-pressed="true"
+      >
+        ⛶ Vista grande
+      </button>
     </div>
   </footer>
+
+  <!-- Panel lateral deslizable de Lista rápida en Reproductor -->
+  <aside class="quick-queue-panel" id="quick-queue-panel" aria-label="Lista rápida de reproducción" aria-hidden="true">
+    <div class="quick-queue-header">
+      <div class="quick-queue-title-wrap">
+        <h2>Lista rápida</h2>
+        <span class="drawer-counter" id="quick-queue-count">0 pistas</span>
+      </div>
+      <button type="button" class="close-btn close-btn-sm" id="btn-close-quick-queue" aria-label="Cerrar lista rápida">✕</button>
+    </div>
+    <input type="search" id="quick-queue-search" class="search-input quick-queue-search" placeholder="Filtrar canciones en cola…" />
+    <div class="quick-queue-list" id="quick-queue-list"></div>
+  </aside>
 
   <!-- Vista dedicada Mix Studio (pantalla completa compacta y unificada) -->
   <section class="mix-studio-view hidden" id="mix-studio-view" aria-label="Mix Studio">
@@ -604,21 +641,67 @@
     </section>
   </section>
 
-  <!-- Cajón ligero de Biblioteca -->
-  <div class="drawer-backdrop hidden" id="library-drawer" role="dialog" aria-modal="true" aria-label="Biblioteca local">
-    <div class="drawer-panel">
-      <div class="drawer-header">
-        <h2>Biblioteca Local</h2>
-        <button type="button" class="close-btn" id="btn-close-library" aria-label="Cerrar biblioteca">✕</button>
+  <!-- Vista principal Biblioteca estilo Spotify en 3 columnas -->
+  <section class="library-view hidden" id="library-drawer" aria-label="Biblioteca local">
+    <!-- Columna izquierda: Tu Biblioteca -->
+    <aside class="lib-col lib-col-left" id="lib-col-left" aria-label="Tu Biblioteca">
+      <div class="lib-left-header">
+        <div class="lib-left-title-row">
+          <h2>Tu Biblioteca</h2>
+          <button type="button" class="lib-all-tracks-btn is-active" id="btn-lib-all-tracks">
+            Todas las pistas
+          </button>
+        </div>
+        <div class="lib-quick-filters" id="lib-quick-filters" role="group" aria-label="Filtros rápidos de Tu Biblioteca">
+          <button type="button" class="chip-btn active" id="lib-filter-albums" data-lib-section="albums">Álbumes</button>
+          <button type="button" class="chip-btn" id="lib-filter-artists" data-lib-section="artists">Artistas</button>
+          <button type="button" class="chip-btn" id="lib-filter-setlists" data-lib-section="setlists">Setlists</button>
+          <button type="button" class="chip-btn" id="lib-filter-favorites" data-lib-section="favorites">Favoritas</button>
+        </div>
+      </div>
+      <div class="lib-sidebar-list" id="lib-sidebar-list" role="list"></div>
+    </aside>
+
+    <!-- Columna central: Contenido principal -->
+    <section class="lib-col lib-col-center" id="lib-col-center" aria-label="Contenido principal de Biblioteca">
+      <div class="lib-entity-hero hidden" id="lib-entity-hero">
+        <div class="lib-entity-cover-wrap">
+          <img id="lib-entity-cover" class="lib-entity-cover hidden" alt="Carátula de colección" />
+          <div id="lib-entity-cover-fallback" class="lib-entity-cover-fallback" aria-hidden="true">💿</div>
+        </div>
+        <div class="lib-entity-info">
+          <div class="lib-entity-eyebrow-row">
+            <span class="eyebrow" id="lib-entity-type">ÁLBUM</span>
+            <button type="button" class="top-btn lib-show-np-btn hidden" id="btn-show-now-playing-hero" title="Mostrar columna Sonando ahora">
+              Sonando ahora
+            </button>
+          </div>
+          <h2 class="lib-entity-title" id="lib-entity-title">—</h2>
+          <p class="lib-entity-sub" id="lib-entity-sub">0 pistas</p>
+          <div class="lib-entity-actions">
+            <button type="button" class="lib-hero-play-btn" id="btn-lib-play-entity">▶ Reproducir</button>
+            <button type="button" class="batch-action-btn batch-action-primary hidden" id="btn-lib-open-mix-studio">
+              Abrir en Mix Studio
+            </button>
+            <button type="button" class="clear-filters-btn" id="btn-lib-back-all">← Todas las pistas</button>
+          </div>
+        </div>
       </div>
 
-      <div class="drawer-filters">
-        <input type="search" id="search-input" class="search-input" placeholder="Buscar pista, artista o álbum…" />
-        <div class="drawer-tabs">
-          <button type="button" class="tab-btn active" data-tab="tracks" id="tab-tracks">Pistas</button>
-          <button type="button" class="tab-btn" data-tab="albums" id="tab-albums">Álbumes</button>
+      <div class="drawer-filters lib-center-toolbar" id="lib-all-toolbar">
+        <div class="lib-center-top-row">
+          <input type="search" id="search-input" class="search-input lib-main-search" placeholder="Buscar pista, artista o álbum…" />
+          <div class="drawer-tabs hidden" aria-hidden="true">
+            <button type="button" class="tab-btn active" data-tab="tracks" id="tab-tracks">Pistas</button>
+            <button type="button" class="tab-btn" data-tab="albums" id="tab-albums">Álbumes</button>
+          </div>
+          <button type="button" class="top-btn lib-show-np-btn hidden" id="btn-show-now-playing" title="Mostrar columna Sonando ahora">
+            Sonando ahora
+          </button>
+          <button type="button" class="close-btn close-btn-sm" id="btn-close-library" title="Ir al Reproductor ampliado" aria-label="Cerrar biblioteca">✕</button>
         </div>
-        <div class="drawer-facet-grid" id="drawer-facet-grid">
+
+        <div class="drawer-facet-grid lib-facet-grid" id="drawer-facet-grid">
           <select id="filter-artist" class="facet-select" aria-label="Filtrar por artista">
             <option value="">Todos los artistas</option>
           </select>
@@ -645,20 +728,24 @@
             <option value="recent">Orden: Recientes</option>
           </select>
         </div>
+
         <div class="genre-chips" id="genre-chips"></div>
-        <div class="drawer-status-bar">
-          <label class="select-visible-label">
-            <input type="checkbox" id="chk-select-visible" />
-            <span>Seleccionar visibles</span>
-          </label>
-          <span class="drawer-counter" id="library-counter">Mostrando 0 de 0</span>
-          <button type="button" class="clear-filters-btn hidden" id="btn-clear-filters">Limpiar filtros</button>
-        </div>
-        <div class="drawer-autotag-row">
-          <button type="button" class="batch-action-btn batch-auto-tag-btn" id="btn-auto-tag-library">
-            Auto-etiquetar géneros
-          </button>
-          <span class="settings-hint hidden" id="auto-tag-status"></span>
+
+        <div class="drawer-status-bar lib-status-bar">
+          <div class="lib-status-left">
+            <label class="select-visible-label">
+              <input type="checkbox" id="chk-select-visible" />
+              <span>Seleccionar visibles</span>
+            </label>
+            <span class="drawer-counter" id="library-counter">Mostrando 0 de 0</span>
+            <button type="button" class="clear-filters-btn hidden" id="btn-clear-filters">Limpiar filtros</button>
+          </div>
+          <div class="drawer-autotag-row">
+            <span class="settings-hint hidden" id="auto-tag-status"></span>
+            <button type="button" class="batch-action-btn batch-auto-tag-btn" id="btn-auto-tag-library">
+              Auto-etiquetar géneros
+            </button>
+          </div>
         </div>
       </div>
 
@@ -689,13 +776,69 @@
         </div>
       </div>
 
-      <div class="drawer-list" id="drawer-list"></div>
+      <div class="drawer-list lib-center-list" id="drawer-list"></div>
 
-      <div class="drawer-footer">
+      <div class="drawer-footer" id="lib-center-footer">
         <button type="button" class="load-more-btn hidden" id="btn-load-more">Cargar más</button>
       </div>
-    </div>
-  </div>
+    </section>
+
+    <!-- Columna derecha: Sonando ahora (ocultable en pantallas estrechas) -->
+    <aside class="lib-col lib-col-right" id="lib-col-right" aria-label="Sonando ahora">
+      <div class="lib-right-header">
+        <h2>Sonando ahora</h2>
+        <button type="button" class="close-btn close-btn-sm" id="btn-hide-now-playing" title="Ocultar Sonando ahora" aria-label="Ocultar Sonando ahora">✕</button>
+      </div>
+
+      <div class="lib-np-body">
+        <div class="lib-np-card">
+          <div class="lib-np-cover-wrap">
+            <img id="lib-np-cover" class="lib-np-cover hidden" alt="Carátula de pista activa" />
+            <div id="lib-np-cover-fallback" class="lib-np-cover-fallback" aria-hidden="true">♪</div>
+          </div>
+          <div class="lib-np-meta-row">
+            <div class="lib-np-titles">
+              <h3 class="lib-np-title" id="lib-np-title">Sin pista seleccionada</h3>
+              <p class="lib-np-artist" id="lib-np-artist">Elige una canción para comenzar</p>
+            </div>
+            <button type="button" class="fav-btn" id="btn-lib-np-favorite" title="Marcar como favorita" aria-label="Marcar pista actual como favorita" disabled>♡</button>
+          </div>
+          <div class="lib-np-badges">
+            <span class="harmonic-badge harmonic-badge-sm" id="lib-np-harmonic">-- BPM · --</span>
+            <span class="lang-badge hidden" id="lib-np-lang"></span>
+          </div>
+        </div>
+
+        <div class="lib-np-lyrics-card" id="lib-np-lyrics-card">
+          <div class="lib-np-section-head">
+            <span>Letra en curso</span>
+            <span class="lyrics-badge" id="lib-np-lyrics-badge">Sin letra</span>
+          </div>
+          <div class="lib-np-lyrics-preview" id="lib-np-lyrics-preview">
+            <p class="lib-np-empty">Reproduce una pista con letra sincronizada para ver la vista previa.</p>
+          </div>
+        </div>
+
+        <div class="lib-np-next-card" id="lib-np-next-card">
+          <div class="lib-np-section-head">
+            <span>A continuación</span>
+            <span class="compat-badge is-free" id="lib-np-next-compat">Auto-DJ</span>
+          </div>
+          <div class="lib-np-next-body" id="lib-np-next-body">
+            <div class="lib-np-next-thumb-wrap">
+              <img id="lib-np-next-cover" class="lib-np-next-thumb hidden" alt="Carátula siguiente" />
+              <div id="lib-np-next-fallback" class="lib-np-next-fallback" aria-hidden="true">♪</div>
+            </div>
+            <div class="lib-meta">
+              <div class="lib-title" id="lib-np-next-title">Siguiente pista en cola</div>
+              <div class="lib-sub" id="lib-np-next-artist">—</div>
+              <span class="lib-pill" id="lib-np-next-harmonic">-- BPM · --</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </section>
 
   <!-- Panel compacto DJUTA Wrapped Local -->
   <div class="drawer-backdrop wrapped-backdrop hidden" id="wrapped-drawer" role="dialog" aria-modal="true" aria-label="DJUTA Wrapped Local">

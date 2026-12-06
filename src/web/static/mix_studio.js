@@ -794,24 +794,6 @@
       ctx.fillRect(i * step, midY - barH * 0.5, barW, barH);
     }
 
-    // Marcador Out / In
-    if (dur > 0) {
-      const cueSec = deckId === "A" ? mixState.outPointSec : mixState.inPointSec;
-      const cueX = clamp(cueSec / dur, 0, 1) * w;
-      ctx.strokeStyle = deckId === "A" ? "#FBBF24" : "#4ADE80";
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(cueX, 0);
-      ctx.lineTo(cueX, h);
-      ctx.stroke();
-
-      ctx.fillStyle = deckId === "A" ? "#FBBF24" : "#4ADE80";
-      ctx.font = "bold 10px system-ui, sans-serif";
-      const label = deckId === "A" ? "OUT" : "IN";
-      const textX = cueX > w - 34 ? cueX - 26 : cueX + 4;
-      ctx.fillText(label, textX, 12);
-    }
-
     // Cabezal de reproducción
     if (deck.track && dur > 0) {
       const headX = progress * w;
@@ -821,6 +803,66 @@
       ctx.moveTo(headX, 0);
       ctx.lineTo(headX, h);
       ctx.stroke();
+    }
+
+    // Marcador Out / In con pastilla sólida legible y márgenes seguros
+    if (dur > 0) {
+      const isA = deckId === "A";
+      const cueSec = isA ? mixState.outPointSec : mixState.inPointSec;
+      const cueX = clamp(cueSec / dur, 0, 1) * w;
+      const markerStroke = isA ? "#FBBF24" : "#4ADE80";
+      const markerText = isA ? "#FDE047" : "#86EFAC";
+      const label = isA ? "OUT" : "IN";
+
+      ctx.save();
+      ctx.strokeStyle = markerStroke;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cueX, 0);
+      ctx.lineTo(cueX, h);
+      ctx.stroke();
+
+      ctx.font = "700 10px system-ui, -apple-system, sans-serif";
+      ctx.textBaseline = "middle";
+      ctx.textAlign = "left";
+      const textW = Math.ceil(ctx.measureText(label).width);
+      const padX = 6;
+      const pillH = 16;
+      const pillW = textW + padX * 2;
+      const marginTop = 5;
+      const marginSide = 6;
+      const preferRightX = cueX + 5;
+      const rawPillX = (preferRightX + pillW <= w - marginSide)
+        ? preferRightX
+        : (cueX - pillW - 5);
+      const pillX = clamp(rawPillX, marginSide, Math.max(marginSide, w - pillW - marginSide));
+      const pillY = marginTop;
+      const radius = 5;
+
+      ctx.beginPath();
+      if (typeof ctx.roundRect === "function") {
+        ctx.roundRect(pillX, pillY, pillW, pillH, radius);
+      } else {
+        ctx.moveTo(pillX + radius, pillY);
+        ctx.lineTo(pillX + pillW - radius, pillY);
+        ctx.quadraticCurveTo(pillX + pillW, pillY, pillX + pillW, pillY + radius);
+        ctx.lineTo(pillX + pillW, pillY + pillH - radius);
+        ctx.quadraticCurveTo(pillX + pillW, pillY + pillH, pillX + pillW - radius, pillY + pillH);
+        ctx.lineTo(pillX + radius, pillY + pillH);
+        ctx.quadraticCurveTo(pillX, pillY + pillH, pillX, pillY + pillH - radius);
+        ctx.lineTo(pillX, pillY + radius);
+        ctx.quadraticCurveTo(pillX, pillY, pillX + radius, pillY);
+        ctx.closePath();
+      }
+      ctx.fillStyle = "#140E16";
+      ctx.fill();
+      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = markerStroke;
+      ctx.stroke();
+
+      ctx.fillStyle = markerText;
+      ctx.fillText(label, pillX + padX, pillY + pillH * 0.5 + 0.5);
+      ctx.restore();
     }
   }
 
@@ -1869,14 +1911,21 @@
     updateMonitorIndicator();
   }
 
-  function openMixStudio() {
+  function openMixStudio(options = {}) {
     mixState.open = true;
     if (el.libraryDrawer) el.libraryDrawer.classList.add("hidden");
     if (el.wrappedDrawer) el.wrappedDrawer.classList.add("hidden");
     if (el.settingsPopover) el.settingsPopover.classList.add("hidden");
+    if (window.DJUTA_PLAYER && typeof window.DJUTA_PLAYER.closeQuickQueue === "function") {
+      window.DJUTA_PLAYER.closeQuickQueue();
+    }
     if (el.stageGrid) el.stageGrid.classList.add("hidden");
     if (el.zoneControls) el.zoneControls.classList.add("hidden");
     el.mixView.classList.remove("hidden");
+
+    if (options && options.initialBottomTab) {
+      setBottomTab(options.initialBottomTab);
+    }
 
     if (el.btnMixStudio) {
       el.btnMixStudio.classList.add("is-active");
@@ -1893,7 +1942,8 @@
     loadStudioCatalogData();
     loadTransitions();
     if (window.DJUTA_MIX_SETLIST && typeof window.DJUTA_MIX_SETLIST.onStudioOpen === "function") {
-      window.DJUTA_MIX_SETLIST.onStudioOpen();
+      const targetSetId = options && options.targetSetId ? options.targetSetId : null;
+      window.DJUTA_MIX_SETLIST.onStudioOpen(targetSetId);
     }
     startWaveformLoopIfNeeded();
   }

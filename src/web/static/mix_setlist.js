@@ -906,7 +906,8 @@
   if (el.exportBtn) el.exportBtn.addEventListener("click", startLocalExport);
 
   window.DJUTA_MIX_SETLIST = {
-    onStudioOpen: () => refreshSetListAndSelect(),
+    onStudioOpen: (targetSetId = null) => refreshSetListAndSelect(targetSetId),
+    selectSet: (setId) => refreshSetListAndSelect(setId),
     addTrack,
     addTransitionPair,
     stopAutoMix,
