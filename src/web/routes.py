@@ -12,6 +12,11 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from src.analytics.audio_analyzer import recalculate_lufs_library
+from src.analytics.mix_engine import (
+    DEFAULT_WAVEFORM_BINS,
+    compute_waveform_peaks,
+    fallback_waveform_peaks,
+)
 from src.core.config import DjutaConfig
 from src.core.db import open_db
 from src.dj.autodj import build_dj_plan, recommend_next_track
@@ -158,6 +163,21 @@ class DjExportMixRequest(BaseModel):
     crossfade_s: float = Field(default=10.0, ge=0.0, le=30.0)
     format: Literal["opus", "flac", "mp3"] = "opus"
     prefer_tier: Literal["flac_archive", "opus_daily"] = "flac_archive"
+
+
+class MixTransitionCreate(BaseModel):
+    """Payload para guardar una transición en Mix Studio (SQLite 3FN)."""
+
+    from_track_id: int = Field(..., gt=0)
+    to_track_id: int = Field(..., gt=0)
+    out_point_sec: float = Field(default=0.0, ge=0.0)
+    in_point_sec: float = Field(default=0.0, ge=0.0)
+    crossfade_sec: float = Field(default=8.0, ge=0.0, le=60.0)
+    curve_type: Literal["equal_power", "linear", "fast_cut"] = "equal_power"
+    bass_swap: bool = False
+    bpm_sync: bool = False
+    compatibility_score: float | None = Field(default=None, ge=0.0, le=100.0)
+    notes: str | None = Field(default=None, max_length=500)
 
 
 def _get_config(request: Request) -> DjutaConfig:
@@ -941,3 +961,150 @@ def api_dj_export_mix(
     payload = result.to_dict()
     payload["exports_dir"] = str(exports_dir)
     return JSONResponse(content=payload, status_code=201)
+
+
+@router.get("/mix/compatible/{track_id}")
+def api_mix_compatible_tracks(
+    track_id: int,
+    request: Request,
+    q: str | None = Query(default=None, max_length=200),
+    genre: str | None = Query(default=None, max_length=80),
+    camelot: str | None = Query(default=None, max_length=8),
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+    limit: int = Query(default=200, ge=1, le=500),
+) -> dict[str, Any]:
+    """Lista pistas ordenadas por compatibilidad Camelot/BPM/género respecto a track_id."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        active_eq = get_active_eq_profile(con)
+        result = repository.list_compatible_tracks(
+            con,
+            track_id,
+            active_eq=active_eq,
+            prefer_tier=prefer_tier,
+            q=q,
+            genre=genre,
+            camelot=camelot,
+            limit=limit,
+        )
+    if result is None:
+        raise HTTPException(status_code=404, detail="Pista no encontrada.")
+    return result
+
+
+@router.get("/mix/waveform/{track_id}")
+def api_mix_waveform(
+    track_id: int,
+    request: Request,
+    bins: int = Query(default=DEFAULT_WAVEFORM_BINS, ge=16, le=1024),
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+) -> dict[str, Any]:
+    """Devuelve barras normalizadas de forma de onda cacheadas en track_waveforms o calculadas en CPU."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        info = repository.get_cached_waveform_and_audio_info(
+            con,
+            track_id,
+            bins=bins,
+            prefer_tier=prefer_tier,
+        )
+
+    if info is None:
+        raise HTTPException(status_code=404, detail="Pista no encontrada.")
+
+    if info["cached_peaks"] is not None:
+        return {
+            "track_id": info["track_id"],
+            "bins": bins,
+            "peaks": info["cached_peaks"],
+            "duration_ms": info["duration_ms"],
+            "cached": True,
+            "is_fallback": False,
+            "updated_at": info["updated_at"],
+        }
+
+    safe_audio_path: Path | None = None
+    if info["relative_posix_path"]:
+        try:
+            safe_audio_path = resolve_safe_subpath(
+                cfg.media_root,
+                str(info["relative_posix_path"]),
+                allow_nested=True,
+                allowed_extensions=ALLOWED_AUDIO_EXTENSIONS,
+            )
+        except PathTraversalError:
+            safe_audio_path = None
+
+    try:
+        peaks, is_fallback = compute_waveform_peaks(safe_audio_path, bins=bins)
+    except Exception:
+        peaks, is_fallback = fallback_waveform_peaks(bins), True
+
+    updated_at: str | None = None
+    if not is_fallback:
+        with open_db(cfg.db_path) as con:
+            updated_at = repository.save_track_waveform(con, track_id, peaks, bins)
+
+    return {
+        "track_id": info["track_id"],
+        "bins": len(peaks),
+        "peaks": peaks,
+        "duration_ms": info["duration_ms"],
+        "cached": False,
+        "is_fallback": is_fallback,
+        "updated_at": updated_at,
+    }
+
+
+@router.get("/mix/transitions")
+def api_list_mix_transitions(
+    request: Request,
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+    limit: int = Query(default=200, ge=1, le=500),
+) -> dict[str, Any]:
+    """Lista las transiciones guardadas en SQLite con metadatos de ambas pistas."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        active_eq = get_active_eq_profile(con)
+        return repository.list_mix_transitions(
+            con,
+            active_eq=active_eq,
+            prefer_tier=prefer_tier,
+            limit=limit,
+        )
+
+
+@router.post("/mix/transitions")
+def api_create_mix_transition(
+    body: MixTransitionCreate,
+    request: Request,
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+) -> JSONResponse:
+    """Guarda una transición A → B en mix_transitions."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            active_eq = get_active_eq_profile(con)
+            created = repository.create_mix_transition(
+                con,
+                body.model_dump(),
+                active_eq=active_eq,
+                prefer_tier=prefer_tier,
+            )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return JSONResponse(content=created, status_code=201)
+
+
+@router.delete("/mix/transitions/{transition_id}")
+def api_delete_mix_transition(
+    transition_id: int,
+    request: Request,
+) -> dict[str, Any]:
+    """Elimina una transición guardada por ID."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        deleted = repository.delete_mix_transition(con, transition_id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Transición no encontrada.")
+    return {"status": "deleted", "id": transition_id}

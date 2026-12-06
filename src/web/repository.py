@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 from datetime import datetime, timezone
@@ -17,6 +18,10 @@ from src.analytics.genre_normalizer import (
     normalize_genre_text,
     slugify_genre,
     _match_text_to_macro_genre,
+)
+from src.analytics.mix_engine import (
+    DEFAULT_WAVEFORM_BINS,
+    evaluate_track_compatibility,
 )
 from src.importers.catalog_resolver import (
     compute_event_dedup_signature,
@@ -1835,3 +1840,373 @@ def auto_tag_genres(
         only_untagged=only_untagged,
         limit=limit,
     )
+
+
+# ----------------------------------------------------------------------------
+# MIX STUDIO CORE (COMPATIBILIDAD, ONDAS CACHEADAS Y TRANSICIONES GUARDADAS)
+# ----------------------------------------------------------------------------
+
+
+def _filter_real_genres(raw_genres: list[str] | None) -> list[str]:
+    if not raw_genres:
+        return []
+    return [g for g in raw_genres if g and g.strip().lower() != "otro"]
+
+
+def list_compatible_tracks(
+    con: sqlite3.Connection,
+    source_track_id: int,
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+    q: str | None = None,
+    genre: str | None = None,
+    camelot: str | None = None,
+    limit: int = 200,
+) -> dict[str, Any] | None:
+    """Lista pistas reproducibles ordenadas por compatibilidad Camelot/BPM/género con source_track_id."""
+    source_track = get_track_detail(
+        con,
+        int(source_track_id),
+        active_eq=active_eq,
+        prefer_tier=prefer_tier,
+    )
+    if source_track is None:
+        return None
+
+    candidates = list_all_playable_tracks(
+        con,
+        active_eq=active_eq,
+        prefer_tier=prefer_tier,
+    )
+
+    q_norm = q.strip().lower() if q and q.strip() else ""
+    genre_norm = genre.strip().lower() if genre and genre.strip() else ""
+    camelot_norm = camelot.strip().upper() if camelot and camelot.strip() else ""
+
+    evaluated: list[tuple[Any, dict[str, Any]]] = []
+    for cand in candidates:
+        if int(cand["track_id"]) == int(source_track_id):
+            continue
+
+        if q_norm:
+            haystack = " ".join(
+                [
+                    str(cand.get("title") or ""),
+                    str(cand.get("primary_artist") or ""),
+                    str(cand.get("album_title") or ""),
+                ]
+            ).lower()
+            if q_norm not in haystack:
+                continue
+
+        cand_genres = _filter_real_genres(cand.get("genres"))
+        if genre_norm:
+            if genre_norm in ("__untagged__", "untagged", "sin genero", "sin_genero"):
+                if cand_genres:
+                    continue
+            else:
+                slugs = {
+                    str(item.get("genre_slug") or "").lower()
+                    for item in (cand.get("genre_items") or [])
+                }
+                names = {g.lower() for g in cand_genres}
+                if genre_norm not in slugs and genre_norm not in names:
+                    continue
+
+        cand_camelot = str((cand.get("audio_features") or {}).get("camelot_code") or "").upper()
+        if camelot_norm and cand_camelot != camelot_norm:
+            continue
+
+        ev = evaluate_track_compatibility(source_track, cand)
+        evaluated.append((ev, cand))
+
+    evaluated.sort(
+        key=lambda pair: (
+            -pair[0].score,
+            -pair[0].camelot_score,
+            -pair[0].bpm_score,
+            int(pair[1]["track_id"]),
+        )
+    )
+
+    safe_limit = max(1, min(500, int(limit)))
+    sliced = evaluated[:safe_limit]
+
+    items: list[dict[str, Any]] = []
+    for ev, cand in sliced:
+        real_genres = _filter_real_genres(cand.get("genres"))
+        items.append(
+            {
+                "track_id": int(cand["track_id"]),
+                "track": cand,
+                "score": ev.score,
+                "delta_bpm": ev.delta_bpm,
+                "delta_bpm_pct": ev.delta_bpm_pct,
+                "tempo_relation": ev.tempo_relation,
+                "recommended_rate": ev.recommended_rate,
+                "camelot_score": ev.camelot_score,
+                "bpm_score": ev.bpm_score,
+                "genre_score": ev.genre_score,
+                "harmonic_relation": ev.harmonic_relation,
+                "harmonic_label": ev.harmonic_label,
+                "harmonic_tier": ev.harmonic_tier,
+                "reason": ev.reason,
+                "genres": real_genres,
+                "shared_genres": list(ev.shared_genres),
+            }
+        )
+
+    return {
+        "source_track_id": int(source_track_id),
+        "source_track": source_track,
+        "total": len(evaluated),
+        "items": items,
+    }
+
+
+def get_cached_waveform_and_audio_info(
+    con: sqlite3.Connection,
+    track_id: int,
+    *,
+    bins: int = DEFAULT_WAVEFORM_BINS,
+    prefer_tier: str = "flac_archive",
+) -> dict[str, Any] | None:
+    """Consulta la caché de ondas y la ruta de audio disponible para una pista."""
+    tid = int(track_id)
+    exists = con.execute(
+        "SELECT duration_ms_canonical FROM tracks WHERE track_id = ? LIMIT 1;",
+        (tid,),
+    ).fetchone()
+    if exists is None:
+        return None
+
+    audio_map = _fetch_best_audio_map(con, [tid], prefer_tier=prefer_tier)
+    af_row = audio_map.get(tid)
+    duration_ms = (
+        int(af_row["duration_ms"])
+        if af_row is not None
+        else (int(exists["duration_ms_canonical"]) if exists["duration_ms_canonical"] is not None else None)
+    )
+
+    wf_row = con.execute(
+        "SELECT peaks_json, bins, updated_at FROM track_waveforms WHERE track_id = ? LIMIT 1;",
+        (tid,),
+    ).fetchone()
+
+    cached_peaks: list[float] | None = None
+    updated_at: str | None = None
+    if wf_row is not None and int(wf_row["bins"]) == int(bins):
+        try:
+            parsed = json.loads(str(wf_row["peaks_json"]))
+            if isinstance(parsed, list) and len(parsed) == int(bins):
+                cached_peaks = [max(0.0, min(1.0, float(v))) for v in parsed]
+                updated_at = str(wf_row["updated_at"])
+        except Exception:
+            cached_peaks = None
+
+    return {
+        "track_id": tid,
+        "cached_peaks": cached_peaks,
+        "updated_at": updated_at,
+        "relative_posix_path": str(af_row["relative_posix_path"]) if af_row is not None else None,
+        "duration_ms": duration_ms,
+    }
+
+
+def save_track_waveform(
+    con: sqlite3.Connection,
+    track_id: int,
+    peaks: list[float],
+    bins: int,
+) -> str:
+    """Guarda o actualiza la forma de onda normalizada en track_waveforms."""
+    tid = int(track_id)
+    peaks_json = json.dumps([round(max(0.0, min(1.0, float(v))), 4) for v in peaks])
+    now_iso = _utc_now_iso()
+    with con:
+        con.execute(
+            """
+            INSERT INTO track_waveforms (track_id, peaks_json, bins, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(track_id) DO UPDATE SET
+                peaks_json = excluded.peaks_json,
+                bins = excluded.bins,
+                updated_at = excluded.updated_at;
+            """,
+            (tid, peaks_json, int(bins), now_iso),
+        )
+    return now_iso
+
+
+def _hydrate_tracks_by_ids(
+    con: sqlite3.Connection,
+    track_ids: list[int],
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+) -> dict[int, dict[str, Any]]:
+    unique_ids = sorted({int(tid) for tid in track_ids if tid is not None})
+    if not unique_ids:
+        return {}
+    placeholders = ",".join("?" for _ in unique_ids)
+    rows = con.execute(
+        f"""
+        {_TRACK_SELECT_PREFIX}
+        WHERE t.track_id IN ({placeholders});
+        """,
+        unique_ids,
+    ).fetchall()
+    hydrated = _hydrate_tracks(con, rows, active_eq=active_eq, prefer_tier=prefer_tier)
+    return {int(item["track_id"]): item for item in hydrated}
+
+
+def _format_mix_transition_row(
+    row: sqlite3.Row,
+    tracks_by_id: dict[int, dict[str, Any]],
+) -> dict[str, Any]:
+    from_id = int(row["from_track_id"])
+    to_id = int(row["to_track_id"])
+    return {
+        "id": int(row["id"]),
+        "from_track_id": from_id,
+        "to_track_id": to_id,
+        "out_point_sec": float(row["out_point_sec"]),
+        "in_point_sec": float(row["in_point_sec"]),
+        "crossfade_sec": float(row["crossfade_sec"]),
+        "curve_type": str(row["curve_type"]),
+        "bass_swap": bool(int(row["bass_swap"])),
+        "bpm_sync": bool(int(row["bpm_sync"])),
+        "compatibility_score": float(row["compatibility_score"]) if row["compatibility_score"] is not None else None,
+        "notes": row["notes"],
+        "created_at": str(row["created_at"]),
+        "updated_at": str(row["updated_at"]),
+        "from_track": tracks_by_id.get(from_id),
+        "to_track": tracks_by_id.get(to_id),
+    }
+
+
+def list_mix_transitions(
+    con: sqlite3.Connection,
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Lista todas las transiciones guardadas en SQLite hidratadas con ambas pistas."""
+    safe_limit = max(1, min(500, int(limit)))
+    rows = con.execute(
+        """
+        SELECT
+            id, from_track_id, to_track_id, out_point_sec, in_point_sec,
+            crossfade_sec, curve_type, bass_swap, bpm_sync,
+            compatibility_score, notes, created_at, updated_at
+        FROM mix_transitions
+        ORDER BY updated_at DESC, id DESC
+        LIMIT ?;
+        """,
+        (safe_limit,),
+    ).fetchall()
+
+    needed_ids: list[int] = []
+    for r in rows:
+        needed_ids.append(int(r["from_track_id"]))
+        needed_ids.append(int(r["to_track_id"]))
+
+    tracks_by_id = _hydrate_tracks_by_ids(
+        con,
+        needed_ids,
+        active_eq=active_eq,
+        prefer_tier=prefer_tier,
+    )
+    items = [_format_mix_transition_row(r, tracks_by_id) for r in rows]
+    return {
+        "total": len(items),
+        "items": items,
+    }
+
+
+def create_mix_transition(
+    con: sqlite3.Connection,
+    payload: dict[str, Any],
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+) -> dict[str, Any]:
+    """Crea una transición en mix_transitions validando ambas pistas en 3FN."""
+    from_id = int(payload["from_track_id"])
+    to_id = int(payload["to_track_id"])
+
+    tracks_by_id = _hydrate_tracks_by_ids(
+        con,
+        [from_id, to_id],
+        active_eq=active_eq,
+        prefer_tier=prefer_tier,
+    )
+    from_track = tracks_by_id.get(from_id)
+    if from_track is None:
+        raise LookupError(f"Pista origen no encontrada: track_id={from_id}")
+    to_track = tracks_by_id.get(to_id)
+    if to_track is None:
+        raise LookupError(f"Pista destino no encontrada: track_id={to_id}")
+
+    compat_score = payload.get("compatibility_score")
+    if compat_score is None:
+        compat_score = evaluate_track_compatibility(from_track, to_track).score
+    else:
+        compat_score = round(max(0.0, min(100.0, float(compat_score))), 1)
+
+    notes_raw = payload.get("notes")
+    notes = str(notes_raw).strip() if notes_raw is not None and str(notes_raw).strip() else None
+    now_iso = _utc_now_iso()
+
+    with con:
+        cur = con.execute(
+            """
+            INSERT INTO mix_transitions (
+                from_track_id, to_track_id, out_point_sec, in_point_sec,
+                crossfade_sec, curve_type, bass_swap, bpm_sync,
+                compatibility_score, notes, created_at, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            (
+                from_id,
+                to_id,
+                max(0.0, float(payload.get("out_point_sec", 0.0))),
+                max(0.0, float(payload.get("in_point_sec", 0.0))),
+                max(0.0, min(60.0, float(payload.get("crossfade_sec", 8.0)))),
+                str(payload.get("curve_type", "equal_power")),
+                1 if payload.get("bass_swap") else 0,
+                1 if payload.get("bpm_sync") else 0,
+                compat_score,
+                notes,
+                now_iso,
+                now_iso,
+            ),
+        )
+        new_id = int(cur.lastrowid)
+
+    row = con.execute(
+        """
+        SELECT
+            id, from_track_id, to_track_id, out_point_sec, in_point_sec,
+            crossfade_sec, curve_type, bass_swap, bpm_sync,
+            compatibility_score, notes, created_at, updated_at
+        FROM mix_transitions
+        WHERE id = ?
+        LIMIT 1;
+        """,
+        (new_id,),
+    ).fetchone()
+    return _format_mix_transition_row(row, tracks_by_id)
+
+
+def delete_mix_transition(con: sqlite3.Connection, transition_id: int) -> bool:
+    """Elimina una transición guardada por ID. Devuelve True si existía."""
+    with con:
+        cur = con.execute(
+            "DELETE FROM mix_transitions WHERE id = ?;",
+            (int(transition_id),),
+        )
+    return cur.rowcount > 0

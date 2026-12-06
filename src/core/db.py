@@ -30,6 +30,8 @@ AUDITED_COUNT_TABLES: tuple[str, ...] = (
     "liked_tracks",
     "tags",
     "wrapped_exclusion_rules",
+    "mix_transitions",
+    "track_waveforms",
 )
 
 
@@ -106,6 +108,35 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
         ) STRICT;
         """
     )
+
+    if "tracks" in tables:
+        con.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS mix_transitions (
+                id                      INTEGER PRIMARY KEY,
+                from_track_id           INTEGER NOT NULL REFERENCES tracks(track_id) ON DELETE CASCADE,
+                to_track_id             INTEGER NOT NULL REFERENCES tracks(track_id) ON DELETE CASCADE,
+                out_point_sec           REAL NOT NULL DEFAULT 0.0 CHECK (out_point_sec >= 0.0),
+                in_point_sec            REAL NOT NULL DEFAULT 0.0 CHECK (in_point_sec >= 0.0),
+                crossfade_sec           REAL NOT NULL DEFAULT 8.0 CHECK (crossfade_sec >= 0.0 AND crossfade_sec <= 60.0),
+                curve_type              TEXT NOT NULL DEFAULT 'equal_power'
+                                        CHECK (curve_type IN ('equal_power', 'linear', 'fast_cut')),
+                bass_swap               INTEGER NOT NULL DEFAULT 0 CHECK (bass_swap IN (0, 1)),
+                bpm_sync                INTEGER NOT NULL DEFAULT 0 CHECK (bpm_sync IN (0, 1)),
+                compatibility_score     REAL CHECK (compatibility_score IS NULL OR (compatibility_score >= 0.0 AND compatibility_score <= 100.0)),
+                notes                   TEXT,
+                created_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            ) STRICT;
+
+            CREATE TABLE IF NOT EXISTS track_waveforms (
+                track_id                INTEGER PRIMARY KEY REFERENCES tracks(track_id) ON DELETE CASCADE,
+                peaks_json              TEXT NOT NULL,
+                bins                    INTEGER NOT NULL CHECK (bins > 0),
+                updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            ) STRICT;
+            """
+        )
 
     # 2. Migraciones aditivas por tabla usando PRAGMA table_info
     column_migrations: dict[str, tuple[tuple[str, str], ...]] = {

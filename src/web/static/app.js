@@ -1319,6 +1319,9 @@
 
   async function loadTrackByIndex(index, autoplay = true, reasonEnd = "endplay") {
     if (index < 0 || index >= state.tracks.length) return;
+    if (autoplay && window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.pauseAll === "function") {
+      window.DJUTA_MIX_STUDIO.pauseAll();
+    }
     cancelActiveCrossfade();
 
     if (state.currentIndex >= 0 && state.sessionTrackId) {
@@ -2213,6 +2216,9 @@
     }
     const activeAudio = getActiveDeck().audio;
     if (activeAudio.paused) {
+      if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.pauseAll === "function") {
+        window.DJUTA_MIX_STUDIO.pauseAll();
+      }
       await activeAudio.play().catch(() => {});
     } else {
       cancelActiveCrossfade();
@@ -2814,6 +2820,7 @@
       }
       return;
     }
+    if (window.DJUTA_PLAYER && window.DJUTA_PLAYER.isMixStudioOpen()) return;
     if (evt.target && ["INPUT", "SELECT", "TEXTAREA"].includes(evt.target.tagName)) return;
     if (evt.code === "Space") {
       evt.preventDefault();
@@ -2832,6 +2839,32 @@
   window.addEventListener("pagehide", () => {
     flushPlaySession("endplay", false, true);
   });
+
+  window.DJUTA_PLAYER = {
+    pauseMainPlayer() {
+      cancelActiveCrossfade();
+      for (const deck of [state.decks.A, state.decks.B]) {
+        try {
+          if (deck && deck.audio && !deck.audio.paused) {
+            deck.audio.pause();
+          }
+        } catch (_) {}
+      }
+    },
+    isLufsNormEnabled() {
+      return Boolean(state.lufsNormEnabled);
+    },
+    getActiveTrack() {
+      return getCurrentTrack();
+    },
+    getVolume() {
+      return state.muted ? 0 : state.volume;
+    },
+    isMixStudioOpen() {
+      const view = document.getElementById("mix-studio-view");
+      return Boolean(view && !view.classList.contains("hidden"));
+    },
+  };
 
   bootstrap();
 })();

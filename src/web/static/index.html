@@ -32,6 +32,10 @@
         Wrapped
       </button>
 
+      <button type="button" class="top-btn" id="btn-mix-studio" title="Abrir Mix Studio (Mezcla A → B)" aria-pressed="false">
+        Mix Studio
+      </button>
+
       <label class="top-control" title="Modo de reproducción y Auto-DJ">
         <span class="sr-only">Modo de escucha</span>
         <select id="select-mode" aria-label="Modo de escucha">
@@ -265,6 +269,236 @@
     </div>
   </footer>
 
+  <!-- Vista dedicada Mix Studio (pantalla completa) -->
+  <section class="mix-studio-view hidden" id="mix-studio-view" aria-label="Mix Studio">
+    <div class="mix-studio-topbar">
+      <div class="mix-studio-heading">
+        <span class="mix-studio-pill">FASE 5A · MIX STUDIO CORE</span>
+        <h1>Mix Studio</h1>
+        <span class="mix-studio-sub">Dual Deck · EQ Web Audio · -18 LUFS</span>
+      </div>
+      <div class="mix-studio-top-actions">
+        <span class="mix-status-msg" id="mix-status-msg">Carga pistas en Deck A y Deck B para diseñar tu mezcla.</span>
+        <button type="button" class="top-btn" id="btn-mix-back">← Volver al Reproductor</button>
+      </div>
+    </div>
+
+    <!-- Zona superior: Dual Deck + Mixer Core -->
+    <div class="mix-decks-grid">
+      <!-- Deck A (Salida) -->
+      <article class="mix-deck-card" id="mix-deck-a" aria-label="Deck A Salida">
+        <div class="mix-deck-header">
+          <div class="mix-deck-cover-wrap">
+            <img id="mix-a-cover" class="mix-deck-cover hidden" alt="Carátula Deck A" />
+            <div id="mix-a-cover-fallback" class="mix-deck-cover-fallback" aria-hidden="true">A</div>
+          </div>
+          <div class="mix-deck-meta">
+            <span class="mix-deck-role mix-role-a">DECK A · SALIDA</span>
+            <h2 class="mix-deck-title" id="mix-a-title">Sin pista en Deck A</h2>
+            <p class="mix-deck-artist" id="mix-a-artist">Elige una pista del catálogo inferior</p>
+            <div class="mix-deck-chips">
+              <span class="harmonic-badge harmonic-badge-sm" id="mix-a-harmonic">-- BPM · --</span>
+              <span class="mix-lufs-badge" id="mix-a-lufs">-18 LUFS: --</span>
+            </div>
+            <div class="mix-genre-chips" id="mix-a-genres"></div>
+          </div>
+        </div>
+
+        <div class="mix-waveform-wrap">
+          <canvas id="mix-a-waveform" class="mix-waveform-canvas" width="480" height="84" aria-label="Forma de onda Deck A"></canvas>
+        </div>
+
+        <div class="mix-deck-controls">
+          <div class="mix-transport-row">
+            <button type="button" class="ctrl-btn ctrl-btn-play mix-play-btn" id="mix-a-play" aria-label="Reproducir o pausar Deck A">▶</button>
+            <span class="mix-time-readout" id="mix-a-time">0:00 / 0:00</span>
+          </div>
+          <div class="mix-cue-row">
+            <button type="button" class="mix-cue-btn" id="mix-a-mark-out">Marcar Out</button>
+            <label class="mix-cue-label" for="mix-a-out-input">
+              <span>Out (s)</span>
+              <input type="number" id="mix-a-out-input" class="mix-num-input" min="0" step="0.1" value="0.0" />
+            </label>
+          </div>
+        </div>
+      </article>
+
+      <!-- Mesa central de mezcla (Mixer Core) -->
+      <section class="mix-mixer-core" id="mix-mixer-core" aria-label="Mesa central de mezcla">
+        <div class="mix-compat-box" id="mix-compat-box">
+          <div class="mix-compat-top">
+            <span class="mix-compat-title">Compatibilidad A → B</span>
+            <span class="compat-badge is-free" id="mix-compat-badge">-- / 100</span>
+          </div>
+          <p class="mix-compat-reason" id="mix-compat-reason">Carga Deck A y Deck B para analizar armonía y BPM.</p>
+        </div>
+
+        <div class="mix-crossfader-box">
+          <div class="mix-crossfader-labels">
+            <span>Deck A</span>
+            <strong id="mix-crossfader-val">100% A · 0% B</strong>
+            <span>Deck B</span>
+          </div>
+          <input type="range" id="mix-crossfader" class="mix-crossfader-slider" min="0" max="100" step="1" value="0" aria-label="Crossfader A hacia B" />
+        </div>
+
+        <div class="mix-options-grid">
+          <label class="mix-field">
+            <span>Curva</span>
+            <select id="mix-curve-select" class="facet-select">
+              <option value="equal_power" selected>Equal-Power</option>
+              <option value="linear">Lineal</option>
+              <option value="fast_cut">Corte rápido</option>
+            </select>
+          </label>
+          <label class="mix-field">
+            <span>Duración</span>
+            <select id="mix-duration-select" class="facet-select">
+              <option value="4">4s</option>
+              <option value="8" selected>8s</option>
+              <option value="12">12s</option>
+              <option value="16">16s</option>
+            </select>
+          </label>
+        </div>
+
+        <!-- EQ de 3 bandas por Deck + Bass Swap -->
+        <div class="mix-eq-grid">
+          <div class="mix-eq-col">
+            <div class="mix-eq-col-head">
+              <span>EQ Deck A</span>
+              <button type="button" class="mix-mini-btn" id="mix-eq-a-reset" title="Resetear EQ Deck A">0 dB</button>
+            </div>
+            <label class="mix-eq-band">
+              <span>Graves</span>
+              <input type="range" id="mix-eq-a-low" min="-24" max="6" step="0.5" value="0" />
+              <span class="mix-eq-val" id="mix-eq-a-low-val">0 dB</span>
+            </label>
+            <label class="mix-eq-band">
+              <span>Medios</span>
+              <input type="range" id="mix-eq-a-mid" min="-24" max="6" step="0.5" value="0" />
+              <span class="mix-eq-val" id="mix-eq-a-mid-val">0 dB</span>
+            </label>
+            <label class="mix-eq-band">
+              <span>Agudos</span>
+              <input type="range" id="mix-eq-a-high" min="-24" max="6" step="0.5" value="0" />
+              <span class="mix-eq-val" id="mix-eq-a-high-val">0 dB</span>
+            </label>
+          </div>
+
+          <div class="mix-eq-col">
+            <div class="mix-eq-col-head">
+              <span>EQ Deck B</span>
+              <button type="button" class="mix-mini-btn" id="mix-eq-b-reset" title="Resetear EQ Deck B">0 dB</button>
+            </div>
+            <label class="mix-eq-band">
+              <span>Graves</span>
+              <input type="range" id="mix-eq-b-low" min="-24" max="6" step="0.5" value="0" />
+              <span class="mix-eq-val" id="mix-eq-b-low-val">0 dB</span>
+            </label>
+            <label class="mix-eq-band">
+              <span>Medios</span>
+              <input type="range" id="mix-eq-b-mid" min="-24" max="6" step="0.5" value="0" />
+              <span class="mix-eq-val" id="mix-eq-b-mid-val">0 dB</span>
+            </label>
+            <label class="mix-eq-band">
+              <span>Agudos</span>
+              <input type="range" id="mix-eq-b-high" min="-24" max="6" step="0.5" value="0" />
+              <span class="mix-eq-val" id="mix-eq-b-high-val">0 dB</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="mix-mixer-actions">
+          <button type="button" class="settings-toggle-btn mix-bass-swap-btn" id="mix-bass-swap" aria-pressed="false">
+            Bass Swap: Desactivado
+          </button>
+          <button type="button" class="mix-preview-btn" id="mix-btn-preview">
+            ▶ Probar Transición (A → B)
+          </button>
+        </div>
+
+        <div class="mix-save-row">
+          <input type="text" id="mix-notes-input" class="search-input mix-notes-input" placeholder="Nota breve opcional (ej. Bass swap en estribillo)…" maxlength="200" />
+          <button type="button" class="batch-action-btn batch-action-primary" id="mix-btn-save">Guardar Transición</button>
+        </div>
+      </section>
+
+      <!-- Deck B (Entrada) -->
+      <article class="mix-deck-card" id="mix-deck-b" aria-label="Deck B Entrada">
+        <div class="mix-deck-header">
+          <div class="mix-deck-cover-wrap">
+            <img id="mix-b-cover" class="mix-deck-cover hidden" alt="Carátula Deck B" />
+            <div id="mix-b-cover-fallback" class="mix-deck-cover-fallback" aria-hidden="true">B</div>
+          </div>
+          <div class="mix-deck-meta">
+            <span class="mix-deck-role mix-role-b">DECK B · ENTRADA</span>
+            <h2 class="mix-deck-title" id="mix-b-title">Sin pista en Deck B</h2>
+            <p class="mix-deck-artist" id="mix-b-artist">Elige una pista compatible abajo</p>
+            <div class="mix-deck-chips">
+              <span class="harmonic-badge harmonic-badge-sm" id="mix-b-harmonic">-- BPM · --</span>
+              <span class="mix-lufs-badge" id="mix-b-lufs">-18 LUFS: --</span>
+            </div>
+            <div class="mix-genre-chips" id="mix-b-genres"></div>
+          </div>
+        </div>
+
+        <div class="mix-waveform-wrap">
+          <canvas id="mix-b-waveform" class="mix-waveform-canvas" width="480" height="84" aria-label="Forma de onda Deck B"></canvas>
+        </div>
+
+        <div class="mix-deck-controls">
+          <div class="mix-transport-row">
+            <button type="button" class="ctrl-btn ctrl-btn-play mix-play-btn" id="mix-b-play" aria-label="Reproducir o pausar Deck B">▶</button>
+            <span class="mix-time-readout" id="mix-b-time">0:00 / 0:00</span>
+          </div>
+          <div class="mix-cue-row">
+            <button type="button" class="mix-cue-btn" id="mix-b-mark-in">Marcar In</button>
+            <label class="mix-cue-label" for="mix-b-in-input">
+              <span>In (s)</span>
+              <input type="number" id="mix-b-in-input" class="mix-num-input" min="0" step="0.1" value="0.0" />
+            </label>
+          </div>
+          <div class="mix-sync-row">
+            <button type="button" class="mix-sync-btn" id="mix-b-sync-btn" aria-pressed="false">Sync BPM</button>
+            <span class="mix-rate-badge" id="mix-b-rate-badge">1.00x (0.0%)</span>
+            <button type="button" class="mix-mini-btn" id="mix-b-rate-reset" title="Restaurar velocidad original 1.0x">1.0x</button>
+          </div>
+        </div>
+      </article>
+    </div>
+
+    <!-- Zona inferior amplia: Catálogo & Compatibilidad + Transiciones guardadas -->
+    <section class="mix-bottom-panel" aria-label="Catálogo y transiciones guardadas">
+      <div class="mix-bottom-tabs">
+        <button type="button" class="tab-btn active" id="mix-tab-catalog">Catálogo &amp; Compatibilidad</button>
+        <button type="button" class="tab-btn" id="mix-tab-transitions">Transiciones guardadas (0)</button>
+      </div>
+
+      <div class="mix-panel-body" id="mix-panel-catalog">
+        <div class="mix-catalog-toolbar">
+          <input type="search" id="mix-catalog-search" class="search-input mix-catalog-search" placeholder="Buscar por título, artista o álbum…" />
+          <select id="mix-catalog-genre" class="facet-select mix-toolbar-select" aria-label="Filtrar catálogo por género">
+            <option value="">Todos los géneros</option>
+          </select>
+          <select id="mix-catalog-camelot" class="facet-select mix-toolbar-select" aria-label="Filtrar catálogo por Camelot">
+            <option value="">Camelot: Todas</option>
+          </select>
+          <label class="select-visible-label mix-compat-toggle">
+            <input type="checkbox" id="mix-sort-compat" checked />
+            <span>Ordenar por compatibilidad con Deck A</span>
+          </label>
+          <span class="drawer-counter" id="mix-catalog-count">0 pistas</span>
+        </div>
+        <div class="mix-catalog-list" id="mix-catalog-list"></div>
+      </div>
+
+      <div class="mix-panel-body hidden" id="mix-panel-transitions">
+        <div class="mix-transitions-list" id="mix-transitions-list"></div>
+      </div>
+    </section>
+  </section>
+
   <!-- Cajón ligero de Biblioteca -->
   <div class="drawer-backdrop hidden" id="library-drawer" role="dialog" aria-modal="true" aria-label="Biblioteca local">
     <div class="drawer-panel">
@@ -356,6 +590,9 @@
 
   <audio id="audio-deck-a" preload="metadata" crossorigin="same-origin"></audio>
   <audio id="audio-deck-b" preload="auto" crossorigin="same-origin"></audio>
+  <audio id="mix-audio-a" preload="metadata" crossorigin="same-origin"></audio>
+  <audio id="mix-audio-b" preload="metadata" crossorigin="same-origin"></audio>
   <script src="/static/app.js" defer></script>
+  <script src="/static/mix_studio.js" defer></script>
 </body>
 </html>

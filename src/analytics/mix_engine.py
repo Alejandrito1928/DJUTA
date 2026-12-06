@@ -1,0 +1,477 @@
+"""Motor de compatibilidad armónica Camelot/BPM y generador ligero de ondas en CPU (Fase 5A)."""
+
+from __future__ import annotations
+
+import math
+import re
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+import numpy as np
+import soundfile as sf
+
+DEFAULT_WAVEFORM_BINS = 240
+BPM_HALF_DOUBLE_TOLERANCE = 0.08
+SYNC_RATE_MIN = 0.88
+SYNC_RATE_MAX = 1.12
+_FALLBACK_PEAK_VALUE = 0.18
+
+_CAMELOT_RE = re.compile(r"^\s*(1[0-2]|[1-9])\s*([AB])\s*$", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class CamelotEvaluation:
+    """Resultado de compatibilidad armónica sobre la rueda Camelot."""
+
+    score: float
+    relation: str
+    label: str
+    tier: str
+
+
+@dataclass(frozen=True)
+class BpmEvaluation:
+    """Resultado de cercanía de BPM (incluyendo ×2 / ÷2 dentro de ±8 %)."""
+
+    score: float
+    delta_bpm: float | None
+    delta_pct: float | None
+    relation: str
+    effective_bpm_b: float | None
+    recommended_rate: float
+
+
+@dataclass(frozen=True)
+class CompatibilityEvaluation:
+    """Evaluación compuesta A → B (Camelot + BPM + multi-género)."""
+
+    score: float
+    delta_bpm: float | None
+    delta_bpm_pct: float | None
+    tempo_relation: str
+    recommended_rate: float
+    camelot_score: float
+    bpm_score: float
+    genre_score: float
+    harmonic_relation: str
+    harmonic_label: str
+    harmonic_tier: str
+    shared_genres: tuple[str, ...]
+    reason: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "score": self.score,
+            "delta_bpm": self.delta_bpm,
+            "delta_bpm_pct": self.delta_bpm_pct,
+            "tempo_relation": self.tempo_relation,
+            "recommended_rate": self.recommended_rate,
+            "camelot_score": self.camelot_score,
+            "bpm_score": self.bpm_score,
+            "genre_score": self.genre_score,
+            "harmonic_relation": self.harmonic_relation,
+            "harmonic_label": self.harmonic_label,
+            "harmonic_tier": self.harmonic_tier,
+            "shared_genres": list(self.shared_genres),
+            "reason": self.reason,
+        }
+
+
+def parse_camelot(code: str | None) -> tuple[int, str] | None:
+    """Parsea un código Camelot '1A'..'12B' en (wheel_number, wheel_letter)."""
+    if not code:
+        return None
+    match = _CAMELOT_RE.match(str(code))
+    if not match:
+        return None
+    return int(match.group(1)), match.group(2).upper()
+
+
+def evaluate_camelot_compatibility(
+    code_a: str | None,
+    code_b: str | None,
+) -> CamelotEvaluation:
+    """Evalúa compatibilidad armónica real sobre la rueda Camelot (1A–12A, 1B–12B)."""
+    parsed_a = parse_camelot(code_a)
+    parsed_b = parse_camelot(code_b)
+    if parsed_a is None or parsed_b is None:
+        return CamelotEvaluation(
+            score=50.0,
+            relation="unknown_key",
+            label="Clave sin analizar",
+            tier="neutral",
+        )
+
+    num_a, let_a = parsed_a
+    num_b, let_b = parsed_b
+    cw_step = (num_b - num_a) % 12
+    circ_dist = min(cw_step, 12 - cw_step)
+
+    if num_a == num_b and let_a == let_b:
+        return CamelotEvaluation(
+            score=100.0,
+            relation="exact_match",
+            label="Armónica perfecta",
+            tier="perfect",
+        )
+
+    if let_a == let_b and circ_dist == 1:
+        return CamelotEvaluation(
+            score=94.0,
+            relation="adjacent_fifth",
+            label="Armónica perfecta",
+            tier="high",
+        )
+
+    if num_a == num_b and let_a != let_b:
+        return CamelotEvaluation(
+            score=92.0,
+            relation="relative_mode",
+            label="Relativo armónico",
+            tier="high",
+        )
+
+    if let_a == let_b and cw_step in (2, 7):
+        return CamelotEvaluation(
+            score=78.0,
+            relation="energy_boost",
+            label=f"Salto energético (+{cw_step})",
+            tier="energy",
+        )
+
+    if let_a == let_b and cw_step == 10:
+        return CamelotEvaluation(
+            score=72.0,
+            relation="energy_shift",
+            label="Salto energético (-2)",
+            tier="energy",
+        )
+
+    low_score = round(max(15.0, 38.0 - 4.0 * circ_dist - (5.0 if let_a != let_b else 0.0)), 1)
+    return CamelotEvaluation(
+        score=low_score,
+        relation="harmonic_warning",
+        label="Advertencia armónica",
+        tier="low",
+    )
+
+
+def _bpm_score_from_abs_pct(abs_pct: float) -> float:
+    if abs_pct <= 2.0:
+        return 100.0 - abs_pct * 1.5
+    if abs_pct <= 5.0:
+        return 97.0 - (abs_pct - 2.0) * 3.0
+    if abs_pct <= 8.0:
+        return 88.0 - (abs_pct - 5.0) * 4.5
+    if abs_pct <= 12.0:
+        return 74.5 - (abs_pct - 8.0) * 7.5
+    return max(5.0, 44.5 - (abs_pct - 12.0) * 2.0)
+
+
+def evaluate_bpm_compatibility(
+    bpm_a: float | None,
+    bpm_b: float | None,
+) -> BpmEvaluation:
+    """Evalúa cercanía de BPM incluyendo mitad/doble tempo dentro de tolerancia ±8 %."""
+    if bpm_a is None or bpm_b is None:
+        return BpmEvaluation(
+            score=50.0,
+            delta_bpm=None,
+            delta_pct=None,
+            relation="unknown_bpm",
+            effective_bpm_b=None,
+            recommended_rate=1.0,
+        )
+
+    a = float(bpm_a)
+    b = float(bpm_b)
+    if not (math.isfinite(a) and math.isfinite(b)) or a <= 0.0 or b <= 0.0:
+        return BpmEvaluation(
+            score=50.0,
+            delta_bpm=None,
+            delta_pct=None,
+            relation="unknown_bpm",
+            effective_bpm_b=None,
+            recommended_rate=1.0,
+        )
+
+    candidates: list[tuple[str, float, float]] = [("direct", b, 0.0)]
+    for rel, eff in (("double_time", b * 2.0), ("half_time", b * 0.5)):
+        if abs((eff - a) / a) <= BPM_HALF_DOUBLE_TOLERANCE:
+            candidates.append((rel, eff, 3.0))
+
+    best_score = -1.0
+    best_rel = "direct"
+    best_eff = b
+    best_pct = 0.0
+
+    for rel, eff, penalty in candidates:
+        delta_pct = ((eff - a) / a) * 100.0
+        raw_score = _bpm_score_from_abs_pct(abs(delta_pct))
+        adj_score = max(5.0, raw_score - penalty) if penalty > 0.0 else raw_score
+        if adj_score > best_score:
+            best_score = adj_score
+            best_rel = rel
+            best_eff = eff
+            best_pct = delta_pct
+
+    raw_rate = a / best_eff
+    clamped_rate = round(max(SYNC_RATE_MIN, min(SYNC_RATE_MAX, raw_rate)), 4)
+
+    return BpmEvaluation(
+        score=round(best_score, 1),
+        delta_bpm=round(best_eff - a, 1),
+        delta_pct=round(best_pct, 2),
+        relation=best_rel,
+        effective_bpm_b=round(best_eff, 2),
+        recommended_rate=clamped_rate,
+    )
+
+
+def _clean_real_genres(genres: Iterable[str] | None) -> list[str]:
+    if not genres:
+        return []
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for g in genres:
+        text = str(g or "").strip()
+        if not text:
+            continue
+        low = text.lower()
+        if low == "otro":
+            continue
+        if low not in seen:
+            seen.add(low)
+            cleaned.append(text)
+    return cleaned
+
+
+def evaluate_genre_affinity(
+    genres_a: Iterable[str] | None,
+    genres_b: Iterable[str] | None,
+    *,
+    macro_a: str | None = None,
+    macro_b: str | None = None,
+) -> tuple[float, tuple[str, ...]]:
+    """Calcula afinidad multi-género sobre etiquetas reales (excluyendo 'Otro')."""
+    real_a = _clean_real_genres(genres_a)
+    real_b = _clean_real_genres(genres_b)
+
+    if real_a and real_b:
+        map_a = {g.lower(): g for g in real_a}
+        map_b = {g.lower(): g for g in real_b}
+        inter_keys = [k for k in map_a if k in map_b]
+        if inter_keys:
+            union_count = len(set(map_a) | set(map_b))
+            overlap = len(inter_keys) / max(1, union_count)
+            score = round(65.0 + 35.0 * overlap, 1)
+            return score, tuple(map_a[k] for k in inter_keys)
+        if macro_a and macro_b and macro_a != "otro" and macro_a == macro_b:
+            return 55.0, ()
+        return 35.0, ()
+
+    if macro_a and macro_b and macro_a != "otro" and macro_a == macro_b:
+        return 60.0, ()
+    return 50.0, ()
+
+
+def _extract_track_genres(track: dict[str, Any]) -> list[str]:
+    genre_items = track.get("genre_items")
+    if isinstance(genre_items, list) and genre_items:
+        raw = [str(item.get("genre_name") or "") for item in genre_items if isinstance(item, dict)]
+        cleaned = _clean_real_genres(raw)
+        if cleaned:
+            return cleaned
+    return _clean_real_genres(track.get("genres"))
+
+
+def _format_bpm_delta_spanish(bpm_eval: BpmEvaluation) -> str:
+    if bpm_eval.delta_bpm is None:
+        return "BPM sin analizar"
+    abs_delta = abs(bpm_eval.delta_bpm)
+    delta_txt = str(int(round(abs_delta))) if abs(abs_delta - round(abs_delta)) < 0.05 else f"{abs_delta:.1f}"
+    suffix = ""
+    if bpm_eval.relation == "double_time":
+        suffix = " (×2)"
+    elif bpm_eval.relation == "half_time":
+        suffix = " (÷2)"
+    return f"Δ {delta_txt} BPM{suffix}"
+
+
+def evaluate_track_compatibility(
+    track_a: dict[str, Any],
+    track_b: dict[str, Any],
+) -> CompatibilityEvaluation:
+    """Calcula compatibilidad integral A → B (Camelot + BPM + multi-género) en español."""
+    feat_a = track_a.get("audio_features") or {}
+    feat_b = track_b.get("audio_features") or {}
+
+    cam_a = feat_a.get("camelot_code")
+    cam_b = feat_b.get("camelot_code")
+    bpm_a = feat_a.get("bpm")
+    bpm_b = feat_b.get("bpm")
+
+    cam = evaluate_camelot_compatibility(cam_a, cam_b)
+    bpm = evaluate_bpm_compatibility(bpm_a, bpm_b)
+    genre_score, shared_genres = evaluate_genre_affinity(
+        _extract_track_genres(track_a),
+        _extract_track_genres(track_b),
+        macro_a=track_a.get("macro_genre_slug"),
+        macro_b=track_b.get("macro_genre_slug"),
+    )
+
+    total_score = round(
+        max(0.0, min(100.0, (0.50 * cam.score) + (0.35 * bpm.score) + (0.15 * genre_score))),
+        1,
+    )
+
+    if cam_a and cam_b:
+        key_part = f"{cam.label} ({str(cam_a).upper()} → {str(cam_b).upper()})"
+    elif cam_b:
+        key_part = f"{cam.label} (? → {str(cam_b).upper()})"
+    elif cam_a:
+        key_part = f"{cam.label} ({str(cam_a).upper()} → ?)"
+    else:
+        key_part = cam.label
+
+    parts = [key_part, _format_bpm_delta_spanish(bpm)]
+    if shared_genres:
+        parts.append(f"Género común: {', '.join(shared_genres[:2])}")
+
+    return CompatibilityEvaluation(
+        score=total_score,
+        delta_bpm=bpm.delta_bpm,
+        delta_bpm_pct=bpm.delta_pct,
+        tempo_relation=bpm.relation,
+        recommended_rate=bpm.recommended_rate,
+        camelot_score=cam.score,
+        bpm_score=bpm.score,
+        genre_score=genre_score,
+        harmonic_relation=cam.relation,
+        harmonic_label=cam.label,
+        harmonic_tier=cam.tier,
+        shared_genres=shared_genres,
+        reason=" · ".join(parts),
+    )
+
+
+def _normalize_waveform_envelope(raw_bins: np.ndarray) -> list[float]:
+    if raw_bins.size == 0:
+        return []
+    positive = raw_bins[raw_bins > 1e-6]
+    if positive.size == 0:
+        return [0.0 for _ in range(int(raw_bins.size))]
+    ref = float(np.percentile(positive, 98))
+    if not math.isfinite(ref) or ref <= 1e-6:
+        ref = float(np.max(positive))
+    if ref <= 1e-6:
+        return [0.0 for _ in range(int(raw_bins.size))]
+    norm = np.clip(raw_bins / ref, 0.0, 1.0)
+    return [round(float(v), 4) for v in norm]
+
+
+def _waveform_from_soundfile(audio_path: Path, bins: int) -> list[float]:
+    with sf.SoundFile(str(audio_path)) as snd:
+        total_frames = int(snd.frames)
+        if total_frames <= 0 or int(snd.samplerate) <= 0:
+            raise ValueError("Archivo sin frames legibles en soundfile")
+
+        sum_sq = np.zeros(bins, dtype=np.float64)
+        counts = np.zeros(bins, dtype=np.int64)
+        peaks = np.zeros(bins, dtype=np.float64)
+
+        chunk_size = 65536
+        offset = 0
+        while offset < total_frames:
+            block = snd.read(frames=chunk_size, dtype="float32", always_2d=True)
+            if block.size == 0:
+                break
+            mono = np.mean(block, axis=1, dtype=np.float32) if block.shape[1] > 1 else block[:, 0]
+            n = int(mono.shape[0])
+            idx = np.minimum(
+                bins - 1,
+                ((np.arange(offset, offset + n, dtype=np.int64) * bins) // max(1, total_frames)),
+            )
+            abs_mono = np.abs(mono).astype(np.float64)
+            np.add.at(sum_sq, idx, abs_mono * abs_mono)
+            np.add.at(counts, idx, 1)
+            np.maximum.at(peaks, idx, abs_mono)
+            offset += n
+
+    valid = counts > 0
+    rms = np.zeros(bins, dtype=np.float64)
+    rms[valid] = np.sqrt(sum_sq[valid] / counts[valid])
+    combined = 0.65 * rms + 0.35 * peaks
+    return _normalize_waveform_envelope(combined)
+
+
+def _waveform_from_ffmpeg(audio_path: Path, bins: int) -> list[float]:
+    cmd = [
+        "ffmpeg",
+        "-v",
+        "error",
+        "-i",
+        str(audio_path),
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "8000",
+        "-f",
+        "f32le",
+        "pipe:1",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, check=False)
+    if proc.returncode != 0 or not proc.stdout:
+        raise RuntimeError("ffmpeg no pudo decodificar el archivo para waveform")
+
+    samples = np.frombuffer(proc.stdout, dtype=np.float32)
+    total = int(samples.size)
+    if total <= 0:
+        raise ValueError("Buffer vacío tras decodificación ffmpeg")
+
+    raw_bins = np.zeros(bins, dtype=np.float64)
+    for b in range(bins):
+        start = (b * total) // bins
+        end = max(start + 1, ((b + 1) * total) // bins)
+        seg = np.abs(samples[start : min(total, end)]).astype(np.float64)
+        if seg.size > 0:
+            rms = float(np.sqrt(np.mean(seg * seg)))
+            pk = float(np.max(seg))
+            raw_bins[b] = 0.65 * rms + 0.35 * pk
+    return _normalize_waveform_envelope(raw_bins)
+
+
+def fallback_waveform_peaks(bins: int = DEFAULT_WAVEFORM_BINS) -> list[float]:
+    """Devuelve un perfil de onda seguro cuando el audio no puede decodificarse."""
+    safe_bins = max(16, int(bins))
+    return [_FALLBACK_PEAK_VALUE for _ in range(safe_bins)]
+
+
+def compute_waveform_peaks(
+    audio_path: Path | None,
+    *,
+    bins: int = DEFAULT_WAVEFORM_BINS,
+) -> tuple[list[float], bool]:
+    """Calcula ~240 barras normalizadas (0.0–1.0) en CPU sin lanzar excepciones."""
+    safe_bins = max(16, min(1024, int(bins)))
+    if audio_path is None or not audio_path.is_file():
+        return fallback_waveform_peaks(safe_bins), True
+
+    try:
+        peaks = _waveform_from_soundfile(audio_path, safe_bins)
+        if len(peaks) == safe_bins:
+            return peaks, False
+    except Exception:
+        pass
+
+    try:
+        peaks = _waveform_from_ffmpeg(audio_path, safe_bins)
+        if len(peaks) == safe_bins:
+            return peaks, False
+    except Exception:
+        pass
+
+    return fallback_waveform_peaks(safe_bins), True
