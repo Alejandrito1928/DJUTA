@@ -172,6 +172,9 @@
     outPointSec: 0.0,
     inPointSec: 0.0,
     currentCompatibility: null,
+    savingTransition: false,
+    lastSavedSnapshot: null,
+    saveBtnTimer: null,
     audioCtx: null,
     masterGain: null,
     waveformRafId: null,
@@ -616,6 +619,7 @@
       const sign = pct > 0.05 ? "+" : "";
       el.bRateBadge.textContent = `${mixState.deckBRate.toFixed(2)}x (${sign}${pct.toFixed(1)}%)`;
     }
+    syncSaveButtonState();
   }
 
   function refreshDeckBSyncRate() {
@@ -1053,6 +1057,7 @@
     if (el.visualInReadout) {
       el.visualInReadout.textContent = `In B: ${formatMinSecTenth(mixState.inPointSec)}`;
     }
+    syncSaveButtonState();
   }
 
   function ensureVisualEditorInstance() {
@@ -1750,14 +1755,107 @@
     mixState.monitorMode = "idle";
     setCrossfader(0.0, { keepMonitorMode: true });
     applyBarLength(mixState.overlapBars, { preserveDuration: true });
+    mixState.lastSavedSnapshot = buildCurrentTransitionSnapshot();
+    syncSaveButtonState();
     setStatus(`Transición cargada: ${fromTrack.title} → ${toTrack.title}`);
   }
 
+  function normalizeCurveForSignature(points) {
+    const cloned = cloneCurvePoints(points);
+    return JSON.stringify(
+      cloned.map((pt) => [
+        Math.round(Number(pt[0] || 0) * 10000) / 10000,
+        Math.round(Number(pt[1] || 0) * 10000) / 10000,
+      ])
+    );
+  }
+
+  function buildCurrentTransitionSnapshot() {
+    const deckA = mixState.decks.A;
+    const deckB = mixState.decks.B;
+    if (!deckA.track || !deckB.track) return null;
+    return {
+      from_track_id: Number(deckA.track.track_id),
+      to_track_id: Number(deckB.track.track_id),
+      out_point_sec: Math.max(0, Number(mixState.outPointSec || 0)),
+      in_point_sec: Math.max(0, Number(mixState.inPointSec || 0)),
+      crossfade_sec: Math.max(0, Math.min(60, Number(mixState.crossfadeSec || 8))),
+      curve_type: String(mixState.curveType || "equal_power"),
+      overlap_bars: Number(mixState.overlapBars || 0),
+      transition_preset: String(mixState.transitionPreset || "equal_power"),
+      deck_a_curve_json: normalizeCurveForSignature(mixState.deckACurve),
+      deck_b_curve_json: normalizeCurveForSignature(mixState.deckBCurve),
+      bass_swap: Boolean(mixState.bassSwap),
+      bpm_sync: Boolean(mixState.bpmSync),
+      notes: el.notesInput ? el.notesInput.value.trim() : "",
+    };
+  }
+
+  function isSameTransitionSnapshot(a, b) {
+    if (!a || !b) return false;
+    return (
+      a.from_track_id === b.from_track_id
+      && a.to_track_id === b.to_track_id
+      && Math.abs(a.out_point_sec - b.out_point_sec) <= 0.05
+      && Math.abs(a.in_point_sec - b.in_point_sec) <= 0.05
+      && Math.abs(a.crossfade_sec - b.crossfade_sec) <= 0.05
+      && a.overlap_bars === b.overlap_bars
+      && a.curve_type === b.curve_type
+      && a.transition_preset === b.transition_preset
+      && a.deck_a_curve_json === b.deck_a_curve_json
+      && a.deck_b_curve_json === b.deck_b_curve_json
+      && a.bass_swap === b.bass_swap
+      && a.bpm_sync === b.bpm_sync
+      && a.notes === b.notes
+    );
+  }
+
+  function syncSaveButtonState() {
+    if (!el.btnSave) return;
+    if (mixState.savingTransition) {
+      el.btnSave.disabled = true;
+      el.btnSave.textContent = "Guardando...";
+      return;
+    }
+    el.btnSave.disabled = false;
+    const currentSnap = buildCurrentTransitionSnapshot();
+    if (!mixState.lastSavedSnapshot || !isSameTransitionSnapshot(currentSnap, mixState.lastSavedSnapshot)) {
+      if (mixState.saveBtnTimer) {
+        window.clearTimeout(mixState.saveBtnTimer);
+        mixState.saveBtnTimer = null;
+      }
+      el.btnSave.textContent = "Guardar Transición";
+    }
+  }
+
+  function showDuplicateSavedNotice() {
+    setStatus("Ya guardada (sin cambios)");
+    if (!el.btnSave) return;
+    if (mixState.saveBtnTimer) {
+      window.clearTimeout(mixState.saveBtnTimer);
+      mixState.saveBtnTimer = null;
+    }
+    el.btnSave.textContent = "Ya guardada (sin cambios)";
+    mixState.saveBtnTimer = window.setTimeout(() => {
+      mixState.saveBtnTimer = null;
+      if (el.btnSave && !mixState.savingTransition) {
+        el.btnSave.textContent = "Guardar Transición";
+      }
+    }, 2200);
+  }
+
   async function saveCurrentTransition() {
+    if (mixState.savingTransition) return;
     const deckA = mixState.decks.A;
     const deckB = mixState.decks.B;
     if (!deckA.track || !deckB.track) {
       setStatus("Carga pistas en Deck A y Deck B para guardar la transición.");
+      return;
+    }
+
+    const currentSnap = buildCurrentTransitionSnapshot();
+    if (mixState.lastSavedSnapshot && isSameTransitionSnapshot(currentSnap, mixState.lastSavedSnapshot)) {
+      showDuplicateSavedNotice();
       return;
     }
 
@@ -1778,6 +1876,16 @@
       notes: el.notesInput ? el.notesInput.value.trim() || null : null,
     };
 
+    mixState.savingTransition = true;
+    if (mixState.saveBtnTimer) {
+      window.clearTimeout(mixState.saveBtnTimer);
+      mixState.saveBtnTimer = null;
+    }
+    if (el.btnSave) {
+      el.btnSave.disabled = true;
+      el.btnSave.textContent = "Guardando...";
+    }
+
     try {
       const res = await fetch("/api/mix/transitions", {
         method: "POST",
@@ -1789,6 +1897,15 @@
         return;
       }
       const created = await res.json();
+      mixState.lastSavedSnapshot = currentSnap;
+      if (created && created.duplicate === true) {
+        const alreadyListed = mixState.transitions.some((t) => Number(t.id) === Number(created.id));
+        if (!alreadyListed) {
+          await loadTransitions();
+        }
+        showDuplicateSavedNotice();
+        return;
+      }
       await loadTransitions();
       if (window.DJUTA_MIX_SETLIST && typeof window.DJUTA_MIX_SETLIST.onTransitionSaved === "function") {
         await window.DJUTA_MIX_SETLIST.onTransitionSaved(created);
@@ -1798,6 +1915,14 @@
       setStatus(`Transición guardada: ${deckA.track.title} → ${deckB.track.title}`);
     } catch (_) {
       setStatus("Error de red al guardar la transición.");
+    } finally {
+      mixState.savingTransition = false;
+      if (el.btnSave) {
+        el.btnSave.disabled = false;
+        if (el.btnSave.textContent === "Guardando...") {
+          el.btnSave.textContent = "Guardar Transición";
+        }
+      }
     }
   }
 
@@ -1806,6 +1931,8 @@
       const res = await fetch(`/api/mix/transitions/${transitionId}`, { method: "DELETE" });
       if (res.ok) {
         mixState.transitions = mixState.transitions.filter((t) => t.id !== transitionId);
+        mixState.lastSavedSnapshot = null;
+        syncSaveButtonState();
         renderTransitionsList();
         setStatus("Transición eliminada.");
       }
@@ -1872,6 +1999,7 @@
     el.bassSwapBtn.classList.toggle("is-active", mixState.bassSwap);
     el.bassSwapBtn.setAttribute("aria-pressed", mixState.bassSwap ? "true" : "false");
     el.bassSwapBtn.textContent = mixState.bassSwap ? "✓ Bass Swap: Activo" : "Bass Swap: Desactivado";
+    syncSaveButtonState();
   }
 
   function setBottomTab(tabName) {
@@ -2201,6 +2329,7 @@
 
   if (el.btnPreview) el.btnPreview.addEventListener("click", startPreviewTransition);
   if (el.btnSave) el.btnSave.addEventListener("click", saveCurrentTransition);
+  if (el.notesInput) el.notesInput.addEventListener("input", syncSaveButtonState);
 
   if (el.tabCatalog) el.tabCatalog.addEventListener("click", () => setBottomTab("catalog"));
   if (el.tabTransitions) el.tabTransitions.addEventListener("click", () => setBottomTab("transitions"));

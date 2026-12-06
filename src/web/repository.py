@@ -2249,6 +2249,55 @@ def list_mix_transitions(
     }
 
 
+_MIX_TRANSITION_TIME_TOLERANCE_SEC = 0.05
+
+
+def _normalize_mix_notes(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    cleaned = str(raw).strip()
+    return cleaned if cleaned else None
+
+
+def _is_exact_duplicate_mix_transition(
+    row: sqlite3.Row,
+    *,
+    out_point_sec: float,
+    in_point_sec: float,
+    crossfade_sec: float,
+    curve_type: str,
+    overlap_bars: int,
+    transition_preset: str,
+    deck_a_curve_json: str | None,
+    deck_b_curve_json: str | None,
+    bass_swap: bool,
+    bpm_sync: bool,
+    notes: str | None,
+) -> bool:
+    row_keys = set(row.keys())
+    row_bars = int(row["overlap_bars"]) if "overlap_bars" in row_keys and row["overlap_bars"] is not None else 4
+    row_preset = (
+        str(row["transition_preset"])
+        if "transition_preset" in row_keys and row["transition_preset"]
+        else "equal_power"
+    )
+    row_curve_a = serialize_transition_curve(row["deck_a_curve_json"] if "deck_a_curve_json" in row_keys else None)
+    row_curve_b = serialize_transition_curve(row["deck_b_curve_json"] if "deck_b_curve_json" in row_keys else None)
+    return (
+        abs(float(row["out_point_sec"]) - out_point_sec) <= _MIX_TRANSITION_TIME_TOLERANCE_SEC
+        and abs(float(row["in_point_sec"]) - in_point_sec) <= _MIX_TRANSITION_TIME_TOLERANCE_SEC
+        and abs(float(row["crossfade_sec"]) - crossfade_sec) <= _MIX_TRANSITION_TIME_TOLERANCE_SEC
+        and row_bars == overlap_bars
+        and str(row["curve_type"]) == curve_type
+        and row_preset == transition_preset
+        and row_curve_a == deck_a_curve_json
+        and row_curve_b == deck_b_curve_json
+        and bool(int(row["bass_swap"])) == bool(bass_swap)
+        and bool(int(row["bpm_sync"])) == bool(bpm_sync)
+        and _normalize_mix_notes(row["notes"]) == notes
+    )
+
+
 def create_mix_transition(
     con: sqlite3.Connection,
     payload: dict[str, Any],
@@ -2256,7 +2305,7 @@ def create_mix_transition(
     active_eq: EqProfileSpec,
     prefer_tier: str = "flac_archive",
 ) -> dict[str, Any]:
-    """Crea una transición en mix_transitions validando ambas pistas en 3FN."""
+    """Crea una transición en mix_transitions validando ambas pistas en 3FN (deduplica exactas)."""
     from_id = int(payload["from_track_id"])
     to_id = int(payload["to_track_id"])
 
@@ -2286,14 +2335,53 @@ def create_mix_transition(
     deck_a_curve_json = serialize_transition_curve(payload.get("deck_a_curve_json"))
     deck_b_curve_json = serialize_transition_curve(payload.get("deck_b_curve_json"))
 
+    out_point_sec = max(0.0, float(payload.get("out_point_sec", 0.0)))
+    in_point_sec = max(0.0, float(payload.get("in_point_sec", 0.0)))
+    crossfade_sec = max(0.0, min(60.0, float(payload.get("crossfade_sec", 8.0))))
+    curve_type = str(payload.get("curve_type", "equal_power"))
+    bass_swap_flag = bool(payload.get("bass_swap"))
+    bpm_sync_flag = bool(payload.get("bpm_sync"))
+    notes = _normalize_mix_notes(payload.get("notes"))
+
+    existing_rows = con.execute(
+        """
+        SELECT
+            id, from_track_id, to_track_id, out_point_sec, in_point_sec,
+            crossfade_sec, curve_type, overlap_bars, transition_preset,
+            deck_a_curve_json, deck_b_curve_json, bass_swap, bpm_sync,
+            compatibility_score, notes, created_at, updated_at
+        FROM mix_transitions
+        WHERE from_track_id = ? AND to_track_id = ?
+        ORDER BY updated_at DESC, id DESC;
+        """,
+        (from_id, to_id),
+    ).fetchall()
+
+    for existing in existing_rows:
+        if _is_exact_duplicate_mix_transition(
+            existing,
+            out_point_sec=out_point_sec,
+            in_point_sec=in_point_sec,
+            crossfade_sec=crossfade_sec,
+            curve_type=curve_type,
+            overlap_bars=overlap_bars,
+            transition_preset=transition_preset,
+            deck_a_curve_json=deck_a_curve_json,
+            deck_b_curve_json=deck_b_curve_json,
+            bass_swap=bass_swap_flag,
+            bpm_sync=bpm_sync_flag,
+            notes=notes,
+        ):
+            formatted = _format_mix_transition_row(existing, tracks_by_id)
+            formatted["duplicate"] = True
+            return formatted
+
     compat_score = payload.get("compatibility_score")
     if compat_score is None:
         compat_score = evaluate_track_compatibility(from_track, to_track).score
     else:
         compat_score = round(max(0.0, min(100.0, float(compat_score))), 1)
 
-    notes_raw = payload.get("notes")
-    notes = str(notes_raw).strip() if notes_raw is not None and str(notes_raw).strip() else None
     now_iso = _utc_now_iso()
 
     with con:
@@ -2310,16 +2398,16 @@ def create_mix_transition(
             (
                 from_id,
                 to_id,
-                max(0.0, float(payload.get("out_point_sec", 0.0))),
-                max(0.0, float(payload.get("in_point_sec", 0.0))),
-                max(0.0, min(60.0, float(payload.get("crossfade_sec", 8.0)))),
-                str(payload.get("curve_type", "equal_power")),
+                out_point_sec,
+                in_point_sec,
+                crossfade_sec,
+                curve_type,
                 overlap_bars,
                 transition_preset,
                 deck_a_curve_json,
                 deck_b_curve_json,
-                1 if payload.get("bass_swap") else 0,
-                1 if payload.get("bpm_sync") else 0,
+                1 if bass_swap_flag else 0,
+                1 if bpm_sync_flag else 0,
                 compat_score,
                 notes,
                 now_iso,
@@ -2341,7 +2429,9 @@ def create_mix_transition(
         """,
         (new_id,),
     ).fetchone()
-    return _format_mix_transition_row(row, tracks_by_id)
+    formatted = _format_mix_transition_row(row, tracks_by_id)
+    formatted["duplicate"] = False
+    return formatted
 
 
 def delete_mix_transition(con: sqlite3.Connection, transition_id: int) -> bool:

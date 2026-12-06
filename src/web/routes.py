@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import struct
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Literal
@@ -40,6 +41,56 @@ from src.web import repository
 from src.web.security import PathTraversalError, resolve_safe_subpath
 
 router = APIRouter(prefix="/api", tags=["djuta-phase2"])
+root_router = APIRouter(tags=["djuta-root"])
+
+
+def _build_minimal_favicon_ico() -> bytes:
+    """Construye en memoria un icono .ico válido 16x16 BGRA (0 dependencias)."""
+    width, height = 16, 16
+    wine_bgra = bytes((0x2B, 0x1F, 0x7A, 0xFF))
+    accent_bgra = bytes((0x7E, 0x6A, 0xD4, 0xFF))
+    pixels = bytearray()
+    for y in range(height):
+        for x in range(width):
+            dx = x - 7.5
+            dy = y - 7.5
+            dist_sq = dx * dx + dy * dy
+            if dist_sq <= 12.25:
+                pixels.extend(accent_bgra)
+            else:
+                pixels.extend(wine_bgra)
+    and_mask = b"\x00" * (height * 4)
+    bmp_header = struct.pack(
+        "<IiiHHIIiiII",
+        40,
+        width,
+        height * 2,
+        1,
+        32,
+        0,
+        len(pixels) + len(and_mask),
+        0,
+        0,
+        0,
+        0,
+    )
+    dib_data = bmp_header + bytes(pixels) + and_mask
+    ico_header = struct.pack("<HHH", 0, 1, 1)
+    ico_entry = struct.pack("<BBBBHHII", width, height, 0, 0, 1, 32, len(dib_data), 22)
+    return ico_header + ico_entry + dib_data
+
+
+_FAVICON_ICO_BYTES: bytes = _build_minimal_favicon_ico()
+
+
+@root_router.get("/favicon.ico", include_in_schema=False)
+def serve_favicon() -> Response:
+    """Sirve el favicon local desde memoria para evitar 404 en navegadores."""
+    return Response(
+        content=_FAVICON_ICO_BYTES,
+        media_type="image/x-icon",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
 
 ALLOWED_AUDIO_EXTENSIONS: frozenset[str] = SUPPORTED_AUDIO_EXTENSIONS | frozenset({".ogg", ".wav"})
 ALLOWED_COVER_EXTENSIONS: frozenset[str] = frozenset({".webp", ".jpg", ".jpeg", ".png"})
@@ -1274,7 +1325,8 @@ def api_create_mix_transition(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return JSONResponse(content=created, status_code=201)
+    status_code = 200 if created.get("duplicate") else 201
+    return JSONResponse(content=created, status_code=status_code)
 
 
 @router.delete("/mix/transitions/{transition_id}")
@@ -1332,7 +1384,8 @@ def api_create_mix_set(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    return JSONResponse(content=created, status_code=201)
+    status_code = 200 if created.get("duplicate") else 201
+    return JSONResponse(content=created, status_code=status_code)
 
 
 @router.get("/mix/sets/{set_id}")

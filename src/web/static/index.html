@@ -917,26 +917,209 @@
   </section>
 
   <!-- Panel compacto DJUTA Wrapped Local -->
-  <div class="drawer-backdrop wrapped-backdrop hidden" id="wrapped-drawer" role="dialog" aria-modal="true" aria-label="DJUTA Wrapped Local">
-    <div class="drawer-panel wrapped-panel">
-      <div class="drawer-header">
-        <h2>DJUTA Wrapped Local</h2>
-        <div class="wrapped-header-actions">
-          <button type="button" class="clear-filters-btn" id="btn-refresh-wrapped">Actualizar</button>
-          <button type="button" class="close-btn" id="btn-close-wrapped" aria-label="Cerrar Wrapped">✕</button>
+  <section class="wrapped-view hidden" id="wrapped-drawer" aria-label="DJUTA Wrapped" aria-hidden="true">
+    <div class="wrapped-shell" id="wrapped-view">
+      <header class="wrapped-topbar" id="wrapped-topbar">
+        <div class="wrapped-title-block">
+          <div class="wrapped-eyebrow-row">
+            <span class="wrapped-eyebrow">ANALÍTICA LOCAL-FIRST</span>
+            <span class="wrapped-subtitle" id="wrapped-subtitle">Todo el historial · Spotify + Biblioteca local</span>
+          </div>
+          <h1>DJUTA Wrapped</h1>
         </div>
-      </div>
-      <div class="wrapped-body" id="wrapped-body">
-        <div class="lyrics-empty"><p>Cargando estadísticas locales…</p></div>
+
+        <div class="wrapped-controls-cluster">
+          <div class="wrapped-year-filters" id="wrapped-year-filters" role="group" aria-label="Filtrar por año">
+            <button type="button" class="wrapped-chip active" data-year="all">Todo el historial</button>
+          </div>
+
+          <div class="wrapped-scope-toggle" id="wrapped-scope-toggle" role="group" aria-label="Alcance del historial">
+            <button type="button" class="wrapped-scope-btn is-active" id="wrapped-scope-all" data-scope="all" aria-pressed="true">
+              Todo el historial
+            </button>
+            <button type="button" class="wrapped-scope-btn" id="wrapped-scope-local" data-scope="local" aria-pressed="false">
+              Solo biblioteca local
+            </button>
+          </div>
+
+          <div class="wrapped-header-actions">
+            <button
+              type="button"
+              class="wrapped-action-btn"
+              id="btn-wrapped-exclusions"
+              aria-expanded="false"
+              aria-controls="wrapped-exclusions-panel"
+            >
+              Excluidos (0)
+            </button>
+            <button type="button" class="wrapped-action-btn wrapped-action-accent" id="btn-refresh-wrapped">
+              ↻ Actualizar
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <section class="wrapped-exclusions-panel hidden" id="wrapped-exclusions-panel" aria-label="Gestor de exclusiones de Wrapped">
+        <div class="wrapped-exclusions-head">
+          <div>
+            <h2>Elementos excluidos de Wrapped</h2>
+            <p class="wrapped-panel-hint">Los artistas y canciones excluidos se omiten de rankings y gráficos sin borrar archivos ni historial.</p>
+          </div>
+          <button type="button" class="close-btn close-btn-sm" id="btn-close-exclusions" aria-label="Cerrar gestor de exclusiones">✕</button>
+        </div>
+        <div class="wrapped-exclusions-grid">
+          <div class="wrapped-excl-col">
+            <h3>Artistas excluidos</h3>
+            <div class="wrapped-excl-list" id="wrapped-excluded-artists"></div>
+          </div>
+          <div class="wrapped-excl-col">
+            <h3>Canciones excluidas</h3>
+            <div class="wrapped-excl-list" id="wrapped-excluded-tracks"></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="wrapped-status-banner hidden" id="wrapped-status-banner" role="status" aria-live="polite"></div>
+
+      <div class="wrapped-body-main" id="wrapped-body">
+        <section class="wrapped-hero-section" id="wrapped-hero-section" aria-label="Resumen general y anillos">
+          <div class="wrapped-kpi-grid" id="wrapped-kpi-grid"></div>
+          <div class="wrapped-donuts-grid" id="wrapped-donuts-grid"></div>
+        </section>
+
+        <section class="wrapped-rankings-section" id="wrapped-rankings-section" aria-label="Podio Top 3 y Top 10">
+          <div class="wrapped-section-head">
+            <div>
+              <span class="wrapped-section-kicker">PODIO Y TOP 10</span>
+              <h2>Tus imprescindibles</h2>
+            </div>
+            <div class="wrapped-ranking-tabs" id="wrapped-ranking-tabs" role="tablist" aria-label="Categoría de ranking">
+              <button type="button" class="wrapped-seg-btn is-active" id="wrapped-tab-artists" data-ranking-tab="artists" role="tab" aria-selected="true">
+                Top Artistas
+              </button>
+              <button type="button" class="wrapped-seg-btn" id="wrapped-tab-tracks" data-ranking-tab="tracks" role="tab" aria-selected="false">
+                Top Canciones
+              </button>
+              <button type="button" class="wrapped-seg-btn" id="wrapped-tab-albums" data-ranking-tab="albums" role="tab" aria-selected="false">
+                Top Álbumes
+              </button>
+            </div>
+          </div>
+
+          <div class="wrapped-podium" id="wrapped-podium"></div>
+          <div class="wrapped-top10-list" id="wrapped-top10-list"></div>
+        </section>
+
+        <section class="wrapped-dna-section" aria-label="ADN Sonoro">
+          <div class="wrapped-section-head">
+            <div>
+              <span class="wrapped-section-kicker">ADN SONORO</span>
+              <h2>Géneros, idiomas y pulso temporal</h2>
+            </div>
+          </div>
+
+          <div class="wrapped-dna-grid" id="wrapped-dna-grid">
+            <article class="wrapped-card">
+              <div class="wrapped-card-head">
+                <div>
+                  <h3>Distribución de Géneros</h3>
+                  <p class="wrapped-card-sub">Burbujas proporcionales y anillo perimetral</p>
+                </div>
+              </div>
+              <div class="wrapped-svg-stage" id="wrapped-chart-genres"></div>
+            </article>
+
+            <article class="wrapped-card">
+              <div class="wrapped-card-head">
+                <div>
+                  <h3>Balance de Idiomas</h3>
+                  <p class="wrapped-card-sub">Arcos concéntricos por cuota de escucha</p>
+                </div>
+              </div>
+              <div class="wrapped-svg-stage" id="wrapped-chart-languages"></div>
+            </article>
+
+            <article class="wrapped-card">
+              <div class="wrapped-card-head wrapped-card-head-split">
+                <div>
+                  <h3>Curva de Actividad</h3>
+                  <p class="wrapped-card-sub" id="wrapped-activity-sub">Evolución mensual de reproducciones</p>
+                </div>
+                <div class="wrapped-mini-toggle" id="wrapped-activity-toggle" role="group" aria-label="Escala temporal de actividad">
+                  <button type="button" class="wrapped-mini-btn is-active" id="wrapped-act-monthly" data-activity-tab="monthly" aria-pressed="true">
+                    Evolución Mensual
+                  </button>
+                  <button type="button" class="wrapped-mini-btn" id="wrapped-act-hourly" data-activity-tab="hourly" aria-pressed="false">
+                    Ritmo por Hora 0–23h
+                  </button>
+                </div>
+              </div>
+              <div class="wrapped-svg-stage" id="wrapped-chart-activity"></div>
+            </article>
+
+            <article class="wrapped-card">
+              <div class="wrapped-card-head">
+                <div>
+                  <h3>Intensidad Semanal</h3>
+                  <p class="wrapped-card-sub">Ecualizador de puntos Lunes a Domingo</p>
+                </div>
+              </div>
+              <div class="wrapped-svg-stage" id="wrapped-chart-weekday"></div>
+            </article>
+          </div>
+        </section>
+
+        <section class="wrapped-dj-section" aria-label="Perfil técnico DJ y Rage Skips">
+          <div class="wrapped-section-head">
+            <div>
+              <span class="wrapped-section-kicker">PERFIL TÉCNICO Y HÁBITOS</span>
+              <h2>BPM, Rueda Camelot, -18 LUFS y Rage Skips</h2>
+            </div>
+          </div>
+
+          <div class="wrapped-dj-grid" id="wrapped-dj-grid">
+            <article class="wrapped-card">
+              <div class="wrapped-card-head">
+                <div>
+                  <h3>Distribución BPM</h3>
+                  <p class="wrapped-card-sub" id="wrapped-bpm-sub">Biblioteca local analizada</p>
+                </div>
+              </div>
+              <div class="wrapped-svg-stage" id="wrapped-chart-bpm"></div>
+            </article>
+
+            <article class="wrapped-card">
+              <div class="wrapped-card-head">
+                <div>
+                  <h3>Claves Camelot y -18 LUFS</h3>
+                  <p class="wrapped-card-sub">Mapa armónico y sonoridad integrada</p>
+                </div>
+              </div>
+              <div class="wrapped-camelot-lufs" id="wrapped-camelot-lufs"></div>
+            </article>
+
+            <article class="wrapped-card">
+              <div class="wrapped-card-head">
+                <div>
+                  <h3>Top Rage Skips</h3>
+                  <p class="wrapped-card-sub">Saltadas antes de 15 segundos</p>
+                </div>
+              </div>
+              <div class="wrapped-rage-list" id="wrapped-rage-skips"></div>
+            </article>
+          </div>
+        </section>
       </div>
     </div>
-  </div>
+    <div class="wrapped-tooltip hidden" id="wrapped-tooltip" role="tooltip" aria-hidden="true"></div>
+  </section>
 
   <audio id="audio-deck-a" preload="metadata" crossorigin="same-origin"></audio>
   <audio id="audio-deck-b" preload="auto" crossorigin="same-origin"></audio>
   <audio id="mix-audio-a" preload="metadata" crossorigin="same-origin"></audio>
   <audio id="mix-audio-b" preload="metadata" crossorigin="same-origin"></audio>
   <script src="/static/app.js" defer></script>
+  <script src="/static/wrapped.js" defer></script>
   <script src="/static/mix_visual_editor.js" defer></script>
   <script src="/static/mix_studio.js" defer></script>
   <script src="/static/mix_setlist.js" defer></script>

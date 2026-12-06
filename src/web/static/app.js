@@ -425,8 +425,8 @@
     const mainView = ["home", "player", "library"].includes(state.activeMainView) ? state.activeMainView : "home";
     const activeTab = wrappedOpen ? "wrapped" : (mixOpen ? "mix" : mainView);
 
-    const showPlayer = !mixOpen && mainView === "player";
-    const showExploreShell = !mixOpen && (mainView === "home" || mainView === "library");
+    const showPlayer = !mixOpen && !wrappedOpen && mainView === "player";
+    const showExploreShell = !mixOpen && !wrappedOpen && (mainView === "home" || mainView === "library");
 
     if (el.stageGrid) {
       el.stageGrid.classList.toggle("hidden", !showPlayer);
@@ -444,7 +444,7 @@
       el.zoneControls.classList.toggle("hidden", mixOpen);
     }
     if (el.btnExpandPlayer) {
-      const isPlayerView = !mixOpen && mainView === "player";
+      const isPlayerView = !mixOpen && !wrappedOpen && mainView === "player";
       const backLabel = state.lastExploreView === "library" ? "⊞ Volver a Biblioteca" : "⊞ Volver a Inicio";
       el.btnExpandPlayer.classList.toggle("is-active", isPlayerView);
       el.btnExpandPlayer.setAttribute("aria-pressed", isPlayerView ? "true" : "false");
@@ -545,7 +545,12 @@
   function setActiveMainView(targetView) {
     const target = ["home", "player", "library"].includes(targetView) ? targetView : "home";
     setSettingsPopoverOpen(false);
-    if (el.wrappedDrawer) el.wrappedDrawer.classList.add("hidden");
+    if (window.DJUTA_WRAPPED && typeof window.DJUTA_WRAPPED.close === "function") {
+      window.DJUTA_WRAPPED.close({ skipSync: true });
+    } else if (el.wrappedDrawer) {
+      el.wrappedDrawer.classList.add("hidden");
+      el.wrappedDrawer.setAttribute("aria-hidden", "true");
+    }
     if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.isOpen === "function" && window.DJUTA_MIX_STUDIO.isOpen()) {
       window.DJUTA_MIX_STUDIO.close({ skipViewRestore: true });
     }
@@ -3201,125 +3206,8 @@
   }
 
   async function loadWrappedDashboard() {
-    if (!el.wrappedBody) return;
-    el.wrappedBody.innerHTML = `<div class="lyrics-empty"><p>Calculando estadísticas desde SQLite…</p></div>`;
-    try {
-      const res = await fetch("/api/wrapped", { cache: "no-store" });
-      if (!res.ok) {
-        el.wrappedBody.innerHTML = `<div class="lyrics-empty"><p>No se pudo cargar DJUTA Wrapped.</p></div>`;
-        return;
-      }
-      const data = await res.json();
-      const ov = data.overview || {};
-      const loud = data.loudness_summary || {};
-      const topArtists = Array.isArray(data.top_artists) ? data.top_artists : [];
-      const genres = Array.isArray(data.genre_distribution) ? data.genre_distribution : [];
-      const bpm = data.bpm_distribution || { buckets: [] };
-      const camelots = Array.isArray(data.camelot_distribution) ? data.camelot_distribution : [];
-
-      const maxArtistScore = Math.max(1, ...topArtists.map((a) => Number(a.play_count || 0) || Number(a.track_count || 0)));
-      const artistsHtml = topArtists.length
-        ? topArtists.map((a) => {
-            const metric = Number(a.play_count || 0) > 0 ? a.play_count : a.track_count;
-            const pct = Math.round((metric / maxArtistScore) * 100);
-            return `
-              <div class="wrapped-bar-item">
-                <div class="wrapped-bar-meta">
-                  <span>${escapeHtml(a.artist_name)}</span>
-                  <span>${a.play_count} reprod. · ${a.track_count} pistas</span>
-                </div>
-                <div class="wrapped-bar-track"><div class="wrapped-bar-fill" style="width:${pct}%"></div></div>
-              </div>
-            `;
-          }).join("")
-        : `<p class="settings-hint">Sin artistas indexados todavía.</p>`;
-
-      const maxGenreTracks = Math.max(1, ...genres.map((g) => Number(g.track_count || 0)));
-      const genresHtml = genres.length
-        ? genres.map((g) => {
-            const pct = Math.round((Number(g.track_count || 0) / maxGenreTracks) * 100);
-            return `
-              <div class="wrapped-bar-item">
-                <div class="wrapped-bar-meta">
-                  <span>${escapeHtml(g.genre_name)}</span>
-                  <span>${g.track_count} pistas (${g.pct_of_library}%) · ${g.play_count} reprod.</span>
-                </div>
-                <div class="wrapped-bar-track"><div class="wrapped-bar-fill" style="width:${pct}%"></div></div>
-              </div>
-            `;
-          }).join("")
-        : `<p class="settings-hint">Sin etiquetas de género asignadas aún.</p>`;
-
-      const bpmBuckets = Array.isArray(bpm.buckets) ? bpm.buckets : [];
-      const maxBpmCount = Math.max(1, ...bpmBuckets.map((b) => Number(b.track_count || 0)));
-      const bpmHtml = bpmBuckets.map((b) => {
-        const pct = Math.round((Number(b.track_count || 0) / maxBpmCount) * 100);
-        return `
-          <div class="wrapped-bar-item">
-            <div class="wrapped-bar-meta">
-              <span>${escapeHtml(b.label)} BPM</span>
-              <span>${b.track_count} pistas</span>
-            </div>
-            <div class="wrapped-bar-track"><div class="wrapped-bar-fill" style="width:${pct}%"></div></div>
-          </div>
-        `;
-      }).join("");
-
-      const camelotHtml = camelots.length
-        ? camelots.map((c) => (
-            `<span class="wrapped-camelot-pill" title="${escapeHtml(c.musical_key_name)}">${escapeHtml(c.camelot_code)} · ${c.track_count}</span>`
-          )).join("")
-        : `<p class="settings-hint">Ejecuta análisis de audio para poblar claves Camelot.</p>`;
-
-      el.wrappedBody.innerHTML = `
-        <div class="wrapped-kpi-grid">
-          <div class="wrapped-kpi-card">
-            <span class="wrapped-kpi-val">${ov.total_tracks ?? 0}</span>
-            <span class="wrapped-kpi-lbl">Pistas disponibles (${ov.total_audio_files ?? 0} archivos)</span>
-          </div>
-          <div class="wrapped-kpi-card">
-            <span class="wrapped-kpi-val">${ov.lufs_analyzed_tracks ?? 0} / ${ov.total_tracks ?? 0}</span>
-            <span class="wrapped-kpi-lbl">Normalizadas -18 LUFS (${ov.lufs_coverage_pct ?? 0}%)</span>
-          </div>
-          <div class="wrapped-kpi-card">
-            <span class="wrapped-kpi-val">♥ ${ov.favorites_count ?? 0}</span>
-            <span class="wrapped-kpi-lbl">Favoritas (Liked Songs)</span>
-          </div>
-          <div class="wrapped-kpi-card">
-            <span class="wrapped-kpi-val">${ov.total_plays ?? 0} · ${ov.total_listening_minutes ?? 0}m</span>
-            <span class="wrapped-kpi-lbl">Reproducciones válidas (${ov.excluded_study_minutes ?? 0}m estudio)</span>
-          </div>
-        </div>
-
-        <div class="wrapped-section">
-          <h3>Sonoridad -18 LUFS</h3>
-          <p class="settings-hint">Media integrada: ${loud.avg_lufs_integrated ?? "—"} LUFS · Ganancia media: ${loud.avg_gain_db ?? "—"} dB · Protegidas anti-clipping: ${loud.clipping_protected_count ?? 0}</p>
-        </div>
-
-        <div class="wrapped-section">
-          <h3>Top Artistas</h3>
-          <div class="wrapped-bar-list">${artistsHtml}</div>
-        </div>
-
-        <div class="wrapped-section">
-          <h3>Distribución Multi-Género</h3>
-          <p class="settings-hint">Pistas multi-género: ${data.multi_genre_tracks_count ?? 0} · Sin género: ${data.untagged_tracks_count ?? 0}</p>
-          <div class="wrapped-bar-list">${genresHtml}</div>
-        </div>
-
-        <div class="wrapped-section">
-          <h3>Distribución BPM</h3>
-          <p class="settings-hint">Promedio: ${bpm.avg_bpm ?? "—"} BPM (rango ${bpm.min_bpm ?? "—"}–${bpm.max_bpm ?? "—"})</p>
-          <div class="wrapped-bar-list">${bpmHtml}</div>
-        </div>
-
-        <div class="wrapped-section">
-          <h3>Claves Camelot</h3>
-          <div class="wrapped-camelot-grid">${camelotHtml}</div>
-        </div>
-      `;
-    } catch (_) {
-      el.wrappedBody.innerHTML = `<div class="lyrics-empty"><p>Error de red al consultar /api/wrapped.</p></div>`;
+    if (window.DJUTA_WRAPPED && typeof window.DJUTA_WRAPPED.refresh === "function") {
+      await window.DJUTA_WRAPPED.refresh();
     }
   }
 
@@ -3960,24 +3848,15 @@
       setSettingsPopoverOpen(false);
       setQuickQueueOpen(false);
       if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.isOpen === "function" && window.DJUTA_MIX_STUDIO.isOpen()) {
-        window.DJUTA_MIX_STUDIO.close();
+        window.DJUTA_MIX_STUDIO.close({ skipViewRestore: true });
       }
-      el.wrappedDrawer.classList.remove("hidden");
-      syncTopNavTabs();
-      loadWrappedDashboard();
-    });
-  }
-  if (el.btnCloseWrapped && el.wrappedDrawer) {
-    el.btnCloseWrapped.addEventListener("click", () => {
-      el.wrappedDrawer.classList.add("hidden");
-      syncTopNavTabs();
-    });
-  }
-  if (el.wrappedDrawer) {
-    el.wrappedDrawer.addEventListener("click", (evt) => {
-      if (evt.target === el.wrappedDrawer) {
-        el.wrappedDrawer.classList.add("hidden");
+      if (window.DJUTA_WRAPPED && typeof window.DJUTA_WRAPPED.open === "function") {
+        window.DJUTA_WRAPPED.open();
+      } else {
+        el.wrappedDrawer.classList.remove("hidden");
+        el.wrappedDrawer.setAttribute("aria-hidden", "false");
         syncTopNavTabs();
+        loadWrappedDashboard();
       }
     });
   }
@@ -4190,7 +4069,12 @@
         return;
       }
       if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
-        el.wrappedDrawer.classList.add("hidden");
+        if (window.DJUTA_WRAPPED && typeof window.DJUTA_WRAPPED.close === "function") {
+          window.DJUTA_WRAPPED.close({ skipSync: true });
+        } else {
+          el.wrappedDrawer.classList.add("hidden");
+          el.wrappedDrawer.setAttribute("aria-hidden", "true");
+        }
         syncTopNavTabs();
         return;
       }
@@ -4251,6 +4135,28 @@
     },
     closeQuickQueue() {
       setQuickQueueOpen(false);
+    },
+    async playTrackById(trackId) {
+      const targetId = Number(trackId);
+      if (!targetId) return;
+      let idx = state.tracks.findIndex((t) => Number(t.track_id) === targetId);
+      if (idx < 0) {
+        let trackObj = state.libAllTracksCache.find((t) => Number(t.track_id) === targetId) || null;
+        if (!trackObj) {
+          try {
+            const res = await fetch(`/api/tracks/${encodeURIComponent(targetId)}`, { cache: "no-store" });
+            if (res.ok) trackObj = await res.json();
+          } catch (_) {}
+        }
+        if (!trackObj || !trackObj.audio || !trackObj.audio.stream_url) return;
+        state.tracks.unshift(trackObj);
+        state.tracksTotal = Math.max(state.tracksTotal, state.tracks.length);
+        idx = 0;
+      }
+      await loadTrackByIndex(idx, true, "clickrow");
+    },
+    refreshHomeWrappedArtists() {
+      loadHomeWrappedArtists();
     },
     setActiveMainView,
     syncTopNavTabs,
