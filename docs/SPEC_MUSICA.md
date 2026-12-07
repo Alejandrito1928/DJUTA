@@ -20,7 +20,7 @@
 - **Hardware objetivo:** Portátil con AMD Ryzen 7, **16 GB RAM** y **NVIDIA RTX 4050 (6 GB VRAM)** en Windows 11 hoy, con migración transparente a **Linux** y despliegue futuro en **Mini-PC doméstico**; móvil **Samsung Android** (256 GB) para escucha fuera de casa.
 - **Consumo en reposo cero:** Base de datos sin demonios residentes (`SQLite 3 STRICT + WAL`) e IA local **apagada por defecto** (`0 MB` de VRAM ocupados mientras no se pulse explícitamente un botón de IA).
 - **Privacidad radical y seguridad de cuentas:** Cero telemetría externa, cero envío de historial de escucha a terceros y cero uso de APIs no oficiales o *scrapers* que comprometan cuentas personales.
-- **Aislamiento total respecto a Obsidian (`My mind`):** Ni la base de datos `.db`, ni la biblioteca musical, ni las grabaciones de voz residen jamás dentro de la bóveda de Obsidian para no degradar el indexador ni saturar Syncthing. El único puente permitido son fichas `.md` de texto puro generadas bajo demanda en `./exports_obsidian/`.
+- **Aislamiento total respecto a Obsidian (`bóveda de notas local`):** Ni la base de datos `.db`, ni la biblioteca musical, ni las grabaciones de voz residen jamás dentro de la bóveda de Obsidian para no degradar el indexador ni saturar Syncthing. El único puente permitido son fichas `.md` de texto puro generadas bajo demanda en `./exports_obsidian/`.
 
 ---
 
@@ -40,10 +40,10 @@
 
 ## 3. Estructura de Carpetas Aislada y Portabilidad POSIX
 
-Toda ruta almacenada en `djuta.db` usa **exclusivamente separadores POSIX (`/`) relativos a `MEDIA_ROOT` o `DATA_ROOT`** definidos en `.env`. Al migrar de Windows 11 (`C:\Todo\...\DJUTA`) a Linux (`/srv/djuta`), la base de datos no requiere ningún `UPDATE`.
+Toda ruta almacenada en `djuta.db` usa **exclusivamente separadores POSIX (`/`) relativos a `MEDIA_ROOT` o `DATA_ROOT`** definidos en `.env`. Al migrar de Windows 11 (`./DJUTA`) a Linux (`/srv/djuta`), la base de datos no requiere ningún `UPDATE`.
 
 ```text
-DJUTA/                                  # Raíz del repositorio (aislada de Obsidian "My mind")
+DJUTA/                                  # Raíz del repositorio (aislada de Obsidian "bóveda de notas local")
 ├── .env.example                        # Plantilla de variables (MEDIA_ROOT, DATA_ROOT, OLLAMA_HOST)
 ├── docs/
 │   ├── SPEC_MUSICA.md                  # Este documento maestro
@@ -77,7 +77,7 @@ DJUTA/                                  # Raíz del repositorio (aislada de Obsi
 │   ├── opus_daily/                     # Estándar 160-192 kbps -> sincronizado por Syncthing al Samsung
 │   ├── flac_archive/                   # Álbumes favoritos lossless verificados (solo PC / LAN)
 │   └── covers/                         # Carátulas deduplicadas por hash (.webp / .jpg)
-└── exports_obsidian/                   # Fichas .md limpias (<5 KB) listas para copiar/enlazar en "My mind"
+└── exports_obsidian/                   # Fichas .md limpias (<5 KB) listas para copiar/enlazar en "bóveda de notas local"
 ```
 
 ---
