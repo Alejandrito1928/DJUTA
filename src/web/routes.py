@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import re
-import struct
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator, Literal
@@ -23,6 +22,7 @@ from src.analytics.mix_engine import (
 from src.analytics.mix_renderer import MixExportJobManager
 from src.core.config import DjutaConfig
 from src.core.db import open_db
+from src.desktop.icon_asset import build_djuta_ico_bytes
 from src.dj.autodj import build_dj_plan, recommend_next_track
 from src.dj.mix_exporter import (
     ensure_ffmpeg_available,
@@ -43,44 +43,7 @@ from src.web.security import PathTraversalError, resolve_safe_subpath
 router = APIRouter(prefix="/api", tags=["djuta-phase2"])
 root_router = APIRouter(tags=["djuta-root"])
 
-
-def _build_minimal_favicon_ico() -> bytes:
-    """Construye en memoria un icono .ico válido 16x16 BGRA (0 dependencias)."""
-    width, height = 16, 16
-    wine_bgra = bytes((0x2B, 0x1F, 0x7A, 0xFF))
-    accent_bgra = bytes((0x7E, 0x6A, 0xD4, 0xFF))
-    pixels = bytearray()
-    for y in range(height):
-        for x in range(width):
-            dx = x - 7.5
-            dy = y - 7.5
-            dist_sq = dx * dx + dy * dy
-            if dist_sq <= 12.25:
-                pixels.extend(accent_bgra)
-            else:
-                pixels.extend(wine_bgra)
-    and_mask = b"\x00" * (height * 4)
-    bmp_header = struct.pack(
-        "<IiiHHIIiiII",
-        40,
-        width,
-        height * 2,
-        1,
-        32,
-        0,
-        len(pixels) + len(and_mask),
-        0,
-        0,
-        0,
-        0,
-    )
-    dib_data = bmp_header + bytes(pixels) + and_mask
-    ico_header = struct.pack("<HHH", 0, 1, 1)
-    ico_entry = struct.pack("<BBBBHHII", width, height, 0, 0, 1, 32, len(dib_data), 22)
-    return ico_header + ico_entry + dib_data
-
-
-_FAVICON_ICO_BYTES: bytes = _build_minimal_favicon_ico()
+_FAVICON_ICO_BYTES: bytes = build_djuta_ico_bytes()
 
 
 @root_router.get("/favicon.ico", include_in_schema=False)

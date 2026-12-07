@@ -13,6 +13,9 @@ soundfile==0.14.0
 fastapi==0.165.1
 uvicorn==0.50.2
 
+# Fase 7: Aplicación nativa de escritorio (WebView2 / 0 MB VRAM)
+pywebview==6.2.1
+
 # Dependencias previstas para fases posteriores (NO instalar todavía):
 # python-mpv>=1.0
 # faster-whisper>=1.1

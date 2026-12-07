@@ -3,38 +3,31 @@
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import sys
 from pathlib import Path
+from typing import Any
 
-from src.analytics.audio_analyzer import analyze_pending_tracks, recalculate_lufs_library
-from src.analytics.genre_lookup import auto_tag_tracks_genres
-from src.analytics.mix_renderer import render_mix_set_from_db
 from src.core.config import load_config
 from src.core.db import check_db, get_connection, init_db
-from src.dj.mix_exporter import export_mix_from_db
-from src.importers.exclusions import (
-    add_exclusion_rule,
-    set_artist_excluded,
-    tag_tracks_for_exclusion,
-)
-from src.importers.local_scanner import cleanup_orphan_records, scan_library
-from src.importers.pano_importer import import_pano_file
-from src.importers.spotify_importer import (
-    ImportResult,
-    import_spotify_extended_dir,
-    import_spotify_extended_file,
-)
-from src.importers.synthetic_seed import generate_synthetic_dataset
 
 
-def _print_import_result(res: ImportResult) -> None:
+def _print_import_result(res: Any) -> None:
     status = "YA_IMPORTADO" if res.already_imported else "IMPORTADO"
     print(
         f"[{status}] {res.source_filename} | batch={res.batch_id} "
         f"| leidos={res.rows_read} | insertados={res.rows_inserted} "
         f"| deduplicados={res.rows_deduplicated} | invalidos={res.rows_skipped_invalid}"
     )
+
+
+class _TrackExplicitPortAction(argparse.Action):
+    """Guarda el puerto elegido y marca si el usuario pasó --port explícitamente."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        setattr(namespace, self.dest, int(values))
+        setattr(namespace, "port_explicit", True)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -281,6 +274,74 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Carpeta de miniaturas de carátulas (por defecto data/covers).",
     )
 
+    p_desktop = sub.add_parser(
+        "desktop",
+        parents=[common],
+        help="Inicia la aplicación nativa de escritorio DJUTA (pywebview + Edge WebView2).",
+    )
+    p_desktop.add_argument(
+        "--port",
+        type=int,
+        default=8420,
+        action=_TrackExplicitPortAction,
+        help="Puerto HTTP loopback preferido en 127.0.0.1 (por defecto 8420, con fallback automático si está ocupado).",
+    )
+    p_desktop.add_argument(
+        "--width",
+        type=int,
+        default=1360,
+        help="Ancho inicial de la ventana nativa (por defecto 1360).",
+    )
+    p_desktop.add_argument(
+        "--height",
+        type=int,
+        default=860,
+        help="Alto inicial de la ventana nativa (por defecto 860).",
+    )
+    p_desktop.add_argument(
+        "--debug",
+        action="store_true",
+        help="Activa DevTools de WebView2 para depuración.",
+    )
+    p_desktop.add_argument(
+        "--allow-multiple",
+        action="store_true",
+        help="Permite abrir una nueva ventana aunque ya exista una instancia viva.",
+    )
+    p_desktop.add_argument(
+        "--root",
+        default=None,
+        help="Carpeta MEDIA_ROOT personalizada.",
+    )
+    p_desktop.add_argument(
+        "--covers-dir",
+        default=None,
+        help="Carpeta de miniaturas de carátulas (por defecto data/covers).",
+    )
+    p_desktop.add_argument(
+        "--self-test",
+        action="store_true",
+        default=False,
+        help="Prueba real controlada: verifica carga DOM y cierra la ventana automáticamente.",
+    )
+
+    p_shortcut = sub.add_parser(
+        "install-shortcut",
+        parents=[common],
+        help="Genera djuta.ico e instala un acceso directo nativo de Windows (.lnk) apuntando a DJUTA.pyw.",
+    )
+    p_shortcut.add_argument(
+        "--name",
+        default="DJUTA",
+        help="Nombre del acceso directo .lnk (por defecto DJUTA).",
+    )
+    p_shortcut.add_argument(
+        "--desktop",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Crear el acceso directo en el Escritorio real de Windows (activo por defecto).",
+    )
+
     p_export = sub.add_parser(
         "export-mix",
         parents=[common],
@@ -407,6 +468,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if report["ok"] else 1
 
     if args.command == "seed-synthetic":
+        from src.importers.synthetic_seed import generate_synthetic_dataset
+
         created = generate_synthetic_dataset(Path(args.out))
         for key, path in created.items():
             print(f"  {key}: {path}")
@@ -444,10 +507,52 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
+    if args.command == "desktop":
+        from src.desktop.app_window import launch_desktop_app
+
+        media_override = args.root if args.root else None
+        covers_override = args.covers_dir if args.covers_dir else None
+        desktop_cfg = load_config(
+            db_path_override=db_override,
+            media_root_override=media_override,
+            covers_dir_override=covers_override,
+        )
+        return int(
+            launch_desktop_app(
+                desktop_cfg,
+                port=int(args.port),
+                width=int(args.width),
+                height=int(args.height),
+                debug=bool(args.debug),
+                allow_multiple=bool(args.allow_multiple),
+                explicit_port=bool(getattr(args, "port_explicit", False)),
+                auto_close_on_load=bool(args.self_test),
+            )
+        )
+
+    if args.command == "install-shortcut":
+        from src.desktop.shortcut import install_windows_shortcut
+
+        res = install_windows_shortcut(
+            project_root=cfg.project_root,
+            name=str(args.name),
+            desktop=bool(args.desktop),
+        )
+        print(f"OK: Acceso directo creado en {res['shortcut_path']}")
+        print(f"  Ejecutable : {res['target_exe']}")
+        print(f"  Lanzador   : {res['launcher']}")
+        print(f"  Icono      : {res['icon_path']}")
+        return 0
+
     init_db(cfg.db_path, cfg.schema_path)
     con = get_connection(cfg.db_path)
     try:
         if args.command == "import-spotify":
+            from src.importers.spotify_importer import (
+                import_spotify_extended_dir,
+                import_spotify_extended_file,
+            )
+
             target = Path(args.path)
             if target.is_dir():
                 results = import_spotify_extended_dir(
@@ -463,6 +568,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "import-pano":
+            from src.importers.pano_importer import import_pano_file
+
             target = Path(args.path)
             if target.is_dir():
                 files = sorted(
@@ -479,12 +586,16 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "exclude-artist":
+            from src.importers.exclusions import set_artist_excluded
+
             with con:
                 updated = set_artist_excluded(con, args.artist_name, excluded=not args.undo)
             print(f"Artistas actualizados: {updated}")
             return 0
 
         if args.command == "exclude-tag":
+            from src.importers.exclusions import tag_tracks_for_exclusion
+
             with con:
                 tagged = tag_tracks_for_exclusion(
                     con,
@@ -498,6 +609,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "add-exclusion-rule":
+            from src.importers.exclusions import add_exclusion_rule
+
             with con:
                 rule_id = add_exclusion_rule(
                     con,
@@ -512,6 +625,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "scan-library":
+            from src.importers.local_scanner import scan_library
             media_root = cfg.media_root.resolve()
             if args.root:
                 candidate = Path(args.root)
@@ -562,6 +676,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "analyze-audio":
+            from src.analytics.audio_analyzer import analyze_pending_tracks
             if args.root:
                 r_path = Path(args.root)
                 media_root = (
@@ -585,6 +700,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "analyze-lufs":
+            from src.analytics.audio_analyzer import recalculate_lufs_library
             if args.root:
                 r_path = Path(args.root)
                 media_root = (
@@ -608,6 +724,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "cleanup-orphans":
+            from src.importers.local_scanner import cleanup_orphan_records
             if args.root:
                 r_path = Path(args.root)
                 media_root = (
@@ -630,6 +747,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "auto-tag-genres":
+            from src.analytics.genre_lookup import auto_tag_tracks_genres
             res_tag = auto_tag_tracks_genres(
                 con,
                 only_untagged=bool(args.only_untagged),
@@ -720,6 +838,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "export-mix":
+            from src.dj.mix_exporter import export_mix_from_db
             if args.root:
                 r_path = Path(args.root)
                 media_root = (
@@ -777,6 +896,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "export-set":
+            from src.analytics.mix_renderer import render_mix_set_from_db
             if args.root:
                 r_path = Path(args.root)
                 media_root = (
@@ -822,4 +942,12 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    rc = main()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    if os.name == "nt" and "pythonnet" in sys.modules:
+        os._exit(int(rc))
+    sys.exit(rc)

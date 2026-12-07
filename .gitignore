@@ -1,6 +1,9 @@
 # Datos vivos, biblioteca, carátulas y base de datos local (aislados de Git y Obsidian)
 data/
 data/covers/
+data/webview_cache/
+data/logs/
+data/assets/djuta.ico
 library/
 *.db
 *.db-wal

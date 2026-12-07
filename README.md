@@ -1,24 +1,49 @@
-# DjUTA
+# DJUTA — Reproductor Local-First y Mix Studio
 
-Plataforma musical **100 % Local-First** diseñada para Windows y Linux sobre **SQLite 3 (`STRICT` + `WAL`)**, enfocada en soberanía de datos, analíticas deterministas tipo Wrapped (sin alucinaciones de LLM), exclusión de música de fondo/estudio y arquitectura preparada para sincronización móvil con Syncthing.
+Aplicación de escritorio y web **100 % Local-First** construida con Python, SQLite (3NF), Vanilla JS/CSS y Web Audio API (0 MB VRAM). Permite reproducir una biblioteca musical local (FLAC/MP3), preparar mezclas entre pistas y consultar estadísticas personales de escucha sin depender de servicios externos.
 
-## Estado actual — Fase 0 (Núcleo de datos e importadores)
+## Aviso legal y de derechos de autor
 
-Implementado y verificado con **0 dependencias externas** (librería estándar de Python + SQLite 3):
+> **Este repositorio contiene únicamente el código fuente de la aplicación.**
+> - **No incluye archivos de audio** (`.flac`, `.mp3`, `.wav`, etc.), letras (`.lrc`), portadas ni historiales de escucha.
+> - Cada usuario aporta y gestiona su propia música en su carpeta local `library/`.
 
-- **Esquema relacional 3FN (`docs/schema_3fn.sql`):** 30 tablas `STRICT`, 24 claves de la rueda armónica Camelot (`1A`–`12B`), rutas POSIX relativas a `MEDIA_ROOT` y 6 vistas SQL analíticas.
-- **Resolución canónica e idempotencia (`src/importers/`):** Unificación de pistas con múltiples URIs de Spotify e ingesta doblemente idempotente (`file_sha256` + `dedup_signature`) para *Spotify Extended Streaming History* y *Pano Scrobbler* (`.jsonl` y `.csv`).
-- **Exclusiones del Wrapped (`src/importers/exclusions.py`):** Filtrado automático de música de estudio/piano o sueño por regla, artista o etiqueta, manteniendo sus horas contabilizadas por separado.
-- **Semilla sintética y CLI (`src/cli.py`):** Generador de datos de prueba idénticos al formato oficial de Spotify y comandos de verificación.
+---
 
-## Uso rápido
+## Capturas de pantalla
 
-```bash
-# Inicializar base de datos local (idempotente)
-python -m src.cli init
+*(Guarda tus imágenes en `docs/screenshots/` y ajusta los nombres si usas otros)*
 
-# Verificar integridad, tablas STRICT y conteos
-python -m src.cli check
+| Inicio / Biblioteca | Reproductor |
+| :---: | :---: |
+| ![Inicio y Biblioteca](docs/screenshots/inicio.png) | ![Reproductor](docs/screenshots/reproductor.png) |
 
-# Ejecutar suite de pruebas herméticas
-python -m unittest discover -s tests -v
+| Mix Studio | Wrapped |
+| :---: | :---: |
+| ![Mix Studio](docs/screenshots/mix-studio.png) | ![Wrapped](docs/screenshots/wrapped.png) |
+
+---
+
+## Qué incluye DJUTA
+
+- **Cinco vistas principales:** `Inicio`, `Reproductor`, `Mix Studio`, `Biblioteca` y `Wrapped`.
+- **Reproducción local con Web Audio API:** soporte de pistas locales, normalización de ganancia a `-18 LUFS`, letras sincronizadas (`.lrc`) y doble deck.
+- **Mix Studio:** configuración de puntos de entrada/salida, curvas de transición, `Bass Swap`, `Sync BPM` y prevención de duplicados exactos al guardar.
+- **Wrapped:** resumen de escucha con KPIs, podio Top 3, Top 10, gráficos SVG, filtros por año y exclusión/restauración reversible.
+- **Modo escritorio (`pywebview`):** ventana nativa en Windows con lanzador sin consola (`DJUTA.pyw`) y acceso directo con icono propio.
+
+---
+
+## Requisitos
+
+- **Python 3.11 o superior** (en Windows se recomienda tener instalado Microsoft Edge WebView2 Runtime para el modo escritorio).
+- **Git** para clonar el repositorio.
+
+---
+
+## Instalación y primer uso (para quien clona o descarga el repo)
+
+1. **Clona el repositorio y entra en la carpeta del proyecto:**
+   ```bash
+   git clone [https://github.com/Alejandrito1928/DJUTA.git](https://github.com/Alejandrito1928/DJUTA.git)
+   cd DJUTA

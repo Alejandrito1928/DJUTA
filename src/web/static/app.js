@@ -41,6 +41,7 @@
     lufsNormEnabled: true,
     playableCount: 0,
     connectionMode: "connecting",
+    desktopMode: false,
     cleanScreenActive: false,
     settingsOpen: false,
     riverMode: "auto",
@@ -93,6 +94,7 @@
     },
     incomingRecommendation: null,
     preloadRequestSeq: 0,
+    playRequestSeq: 0,
     preloadInFlightForTrackId: null,
     crossfade: {
       active: false,
@@ -243,6 +245,10 @@
     btnAutoTagLibrary: document.getElementById("btn-auto-tag-library"),
     autoTagStatus: document.getElementById("auto-tag-status"),
     maintenanceStatus: document.getElementById("maintenance-status"),
+    desktopSettingsDivider: document.getElementById("desktop-settings-divider"),
+    desktopSettingsSection: document.getElementById("desktop-settings-section"),
+    desktopModeBadge: document.getElementById("desktop-mode-badge"),
+    btnOpenMusicFolder: document.getElementById("btn-open-music-folder"),
     btnFullscreen: document.getElementById("btn-fullscreen"),
     currentCover: document.getElementById("current-cover"),
     currentCoverFallback: document.getElementById("current-cover-fallback"),
@@ -874,6 +880,89 @@
   function resumeAudioGraphIfNeeded() {
     if (state.audioCtx && state.audioCtx.state === "suspended") {
       state.audioCtx.resume().catch(() => {});
+    }
+  }
+
+  function ensureAudioContext() {
+    ensureWebAudioGraph();
+    if (state.audioCtx && state.audioCtx.state === "suspended") {
+      state.audioCtx.resume().catch((err) => {
+        console.warn("[DJUTA Audio] No se pudo reanudar AudioContext:", err);
+      });
+    }
+    return state.audioCtx;
+  }
+
+  function resolveTrackStreamUrl(track) {
+    if (!track || !track.audio) return null;
+    if (track.audio.stream_url) return track.audio.stream_url;
+    if (track.audio.audio_file_id) return `/api/audio/${track.audio.audio_file_id}`;
+    return null;
+  }
+
+  function waitForAudioCanPlay(audio, timeoutMs = 4000) {
+    if (!audio) return Promise.resolve();
+    if (audio.readyState >= 2) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      let timerId = null;
+      const cleanup = () => {
+        if (settled) return;
+        settled = true;
+        if (timerId !== null) window.clearTimeout(timerId);
+        audio.removeEventListener("canplay", onReady);
+        audio.removeEventListener("loadeddata", onReady);
+        audio.removeEventListener("error", onReady);
+        resolve();
+      };
+      const onReady = () => cleanup();
+      audio.addEventListener("canplay", onReady);
+      audio.addEventListener("loadeddata", onReady);
+      audio.addEventListener("error", onReady);
+      timerId = window.setTimeout(cleanup, timeoutMs);
+    });
+  }
+
+  async function playAudioWithRetry(audio, reqSeq = null) {
+    if (!audio) return false;
+    audio.preload = "auto";
+    ensureAudioContext();
+    try {
+      await audio.play();
+      return true;
+    } catch (err) {
+      if (reqSeq !== null && reqSeq !== state.playRequestSeq) {
+        return false;
+      }
+      if (err && err.name === "AbortError") {
+        await waitForAudioCanPlay(audio, 4000);
+        if (reqSeq !== null && reqSeq !== state.playRequestSeq) {
+          return false;
+        }
+        ensureAudioContext();
+        try {
+          await audio.play();
+          return true;
+        } catch (retryErr) {
+          if (reqSeq !== null && reqSeq !== state.playRequestSeq) {
+            return false;
+          }
+          if (retryErr && (retryErr.name === "AbortError" || retryErr.name === "NotAllowedError")) {
+            console.warn(`[DJUTA Audio] Reproducción interrumpida/bloqueada (${retryErr.name}):`, retryErr);
+          } else {
+            console.error("[DJUTA Audio] Error al reproducir audio tras reintento:", retryErr);
+          }
+          if (el.btnPlay) el.btnPlay.textContent = "▶";
+          return false;
+        }
+      }
+      if (err && err.name === "NotAllowedError") {
+        console.warn("[DJUTA Audio] Reproducción bloqueada (NotAllowedError):", err);
+      } else {
+        console.error("[DJUTA Audio] Error al reproducir audio:", err);
+      }
+      if (el.btnPlay) el.btnPlay.textContent = "▶";
+      return false;
     }
   }
 
@@ -1666,8 +1755,7 @@
     if (!fromDeck || !toDeck || !toDeck.track || !toDeck.audio.src) return;
 
     const safeDur = Math.max(0.25, Number(durationSec) || 1.5);
-    ensureWebAudioGraph();
-    resumeAudioGraphIfNeeded();
+    ensureAudioContext();
 
     state.crossfade = {
       active: true,
@@ -1683,6 +1771,7 @@
     try {
       toDeck.audio.currentTime = 0;
     } catch (_) {}
+    toDeck.audio.preload = "auto";
     toDeck.fadeFactor = 0.0;
     fromDeck.fadeFactor = 1.0;
     applyDeckGains(true);
@@ -1787,6 +1876,10 @@
 
   async function loadTrackByIndex(index, autoplay = true, reasonEnd = "endplay") {
     if (index < 0 || index >= state.tracks.length) return;
+    if (autoplay) {
+      ensureAudioContext();
+    }
+    const reqSeq = ++state.playRequestSeq;
     if (autoplay && window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.pauseAll === "function") {
       window.DJUTA_MIX_STUDIO.pauseAll();
     }
@@ -1822,14 +1915,16 @@
     el.timeCurrent.textContent = "0:00";
     el.timeTotal.textContent = track.duration_ms ? formatTime(track.duration_ms / 1000) : "0:00";
 
-    if (!track.audio || !track.audio.stream_url) {
+    const streamUrl = resolveTrackStreamUrl(track);
+    if (!streamUrl) {
       activeDeck.audio.removeAttribute("src");
       el.btnPlay.textContent = "▶";
       return;
     }
 
     beginPlaySession(track);
-    activeDeck.audio.src = track.audio.stream_url;
+    activeDeck.audio.preload = autoplay ? "auto" : "metadata";
+    activeDeck.audio.src = streamUrl;
     activeDeck.audio.load();
     applyDeckGains(true);
 
@@ -1837,19 +1932,12 @@
     fetchAndPreloadNextTrack(track);
 
     if (autoplay) {
-      try {
-        ensureWebAudioGraph();
-        if (state.audioCtx && state.audioCtx.state === "suspended") {
-          await state.audioCtx.resume();
-        }
-        await activeDeck.audio.play();
-      } catch (_) {
-        el.btnPlay.textContent = "▶";
-      }
+      await playAudioWithRetry(activeDeck.audio, reqSeq);
     }
   }
 
   async function triggerSkipToIncoming() {
+    ensureAudioContext();
     if (state.tracks.length <= 1) return;
     if (state.crossfade.active) {
       promoteIncomingDeck("fwdbtn");
@@ -1877,12 +1965,12 @@
     }
 
     if (Number(state.crossfadeSec) <= 0 || getActiveDeck().audio.paused) {
+      const reqSeq = ++state.playRequestSeq;
       try {
-        ensureWebAudioGraph();
-        resumeAudioGraphIfNeeded();
         inactive.audio.currentTime = 0;
-        await inactive.audio.play();
       } catch (_) {}
+      const ok = await playAudioWithRetry(inactive.audio, reqSeq);
+      if (!ok) return;
       state.crossfade.fromDeckId = state.activeDeckId;
       state.crossfade.toDeckId = inactive.id;
       promoteIncomingDeck("fwdbtn");
@@ -2442,6 +2530,7 @@
           </div>
         `;
         itemBtn.addEventListener("click", async () => {
+          ensureAudioContext();
           await openLibraryFavorites();
           const idx = state.libEntityTracks.findIndex((x) => x.track_id === ft.track_id);
           if (idx >= 0) playTrackFromEntityList(idx);
@@ -2587,6 +2676,7 @@
   }
 
   async function playAlbumQuick(alb) {
+    ensureAudioContext();
     if (!alb || !alb.album_id) return;
     try {
       const res = await fetch(`/api/library?album_id=${encodeURIComponent(alb.album_id)}&playable_only=true&limit=300&sort=artist_album`, {
@@ -2603,7 +2693,9 @@
       state.tracksHasMore = false;
       state.queueOverriddenByEntity = true;
       await loadTrackByIndex(0, true, "clickrow");
-    } catch (_) {}
+    } catch (err) {
+      console.error("[DJUTA Audio] Error al reproducir álbum desde Inicio:", err);
+    }
   }
 
   function renderHomeCenter() {
@@ -2819,6 +2911,7 @@
   }
 
   function playTrackFromEntityList(idx) {
+    ensureAudioContext();
     if (!state.libEntityTracks.length || idx < 0 || idx >= state.libEntityTracks.length) return;
     if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.isOpen === "function" && window.DJUTA_MIX_STUDIO.isOpen()) {
       window.DJUTA_MIX_STUDIO.close({ skipViewRestore: true });
@@ -3186,8 +3279,45 @@
     el.btnFullscreen.setAttribute("aria-pressed", state.cleanScreenActive ? "true" : "false");
   }
 
+  function getDesktopApi() {
+    if (window.pywebview && window.pywebview.api) {
+      return window.pywebview.api;
+    }
+    return null;
+  }
+
+  async function initDesktopBridge() {
+    const api = getDesktopApi();
+    if (!api || typeof api.get_desktop_info !== "function") {
+      return;
+    }
+    try {
+      const info = await api.get_desktop_info();
+      if (!info || !info.is_desktop) return;
+      state.desktopMode = true;
+      document.body.classList.add("is-desktop-app");
+      if (el.desktopSettingsDivider) el.desktopSettingsDivider.classList.remove("hidden");
+      if (el.desktopSettingsSection) el.desktopSettingsSection.classList.remove("hidden");
+      if (el.desktopModeBadge) {
+        el.desktopModeBadge.textContent = "Modo Escritorio";
+      }
+    } catch (_) {}
+  }
+
   function toggleFullscreen() {
     const nextActive = !state.cleanScreenActive;
+    const api = getDesktopApi();
+    if (api && typeof api.toggle_fullscreen === "function") {
+      syncCleanScreenUI(nextActive);
+      Promise.resolve(api.toggle_fullscreen())
+        .then((res) => {
+          if (res && typeof res.fullscreen === "boolean") {
+            syncCleanScreenUI(res.fullscreen);
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     syncCleanScreenUI(nextActive);
     if (nextActive && !document.fullscreenElement && document.documentElement.requestFullscreen) {
       document.documentElement.requestFullscreen().catch(() => {});
@@ -3243,27 +3373,54 @@
     startHealthMonitor();
   }
 
-  el.btnPlay.addEventListener("click", async () => {
-    if (!state.tracks.length) return;
-    if (state.currentIndex < 0 && !getCurrentTrack()) {
+  async function togglePlay() {
+    ensureAudioContext();
+    if (!state.tracks.length) {
+      if (state.libEntityTracks.length > 0) {
+        state.tracks = [...state.libEntityTracks];
+        state.tracksTotal = state.tracks.length;
+        state.tracksHasMore = false;
+        state.queueOverriddenByEntity = true;
+        await loadTrackByIndex(0, true, "clickrow");
+      }
+      return;
+    }
+
+    const currentTrack = getCurrentTrack();
+    if (!currentTrack) {
       await loadTrackByIndex(0, true, "appload");
       return;
     }
-    ensureWebAudioGraph();
-    if (state.audioCtx && state.audioCtx.state === "suspended") {
-      await state.audioCtx.resume();
-    }
-    const activeAudio = getActiveDeck().audio;
+
+    const activeDeck = getActiveDeck();
+    const activeAudio = activeDeck.audio;
     if (activeAudio.paused) {
       if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.pauseAll === "function") {
         window.DJUTA_MIX_STUDIO.pauseAll();
       }
-      await activeAudio.play().catch(() => {});
+      const streamUrl = resolveTrackStreamUrl(currentTrack);
+      if (!streamUrl) {
+        console.error("[DJUTA Audio] La pista actual no tiene stream_url reproducible:", currentTrack);
+        el.btnPlay.textContent = "▶";
+        return;
+      }
+      if (!activeAudio.getAttribute("src") || activeAudio.error || activeAudio.readyState === 0) {
+        activeAudio.preload = "auto";
+        activeAudio.src = streamUrl;
+        activeAudio.load();
+        applyDeckGains(true);
+      } else {
+        activeAudio.preload = "auto";
+      }
+      const reqSeq = ++state.playRequestSeq;
+      await playAudioWithRetry(activeAudio, reqSeq);
     } else {
       cancelActiveCrossfade();
       activeAudio.pause();
     }
-  });
+  }
+
+  el.btnPlay.addEventListener("click", togglePlay);
 
   el.btnNext.addEventListener("click", () => {
     triggerSkipToIncoming();
@@ -3274,6 +3431,7 @@
   });
 
   el.btnPrev.addEventListener("click", () => {
+    ensureAudioContext();
     if (!state.tracks.length) return;
     const activeAudio = getActiveDeck().audio;
     if ((activeAudio.currentTime || 0) > 4) {
@@ -3388,6 +3546,15 @@
         }
       }
       flushPlaySession("trackdone", false, false);
+    });
+
+    audio.addEventListener("error", () => {
+      if (state.activeDeckId !== deck.id) return;
+      if (!audio.getAttribute("src")) return;
+      const mediaErr = audio.error;
+      console.error("[DJUTA Audio] Error de decodificación/carga en deck:", deck.id, mediaErr);
+      el.btnPlay.textContent = "▶";
+      stopVisualizerLoop();
     });
 
     audio.addEventListener("timeupdate", () => {
@@ -3677,6 +3844,27 @@
   });
 
   el.btnFullscreen.addEventListener("click", toggleFullscreen);
+
+  if (el.btnOpenMusicFolder) {
+    el.btnOpenMusicFolder.addEventListener("click", async () => {
+      const api = getDesktopApi();
+      if (!api || typeof api.open_music_folder !== "function") return;
+      try {
+        const res = await api.open_music_folder();
+        if (el.maintenanceStatus) {
+          if (res && res.ok) {
+            el.maintenanceStatus.textContent = `Carpeta de música abierta: ${res.path || ""}`;
+          } else {
+            el.maintenanceStatus.textContent = "No se encontró la carpeta de música configurada.";
+          }
+        }
+      } catch (_) {
+        if (el.maintenanceStatus) {
+          el.maintenanceStatus.textContent = "No se pudo abrir la carpeta de música.";
+        }
+      }
+    });
+  }
 
   if (el.btnHome) {
     el.btnHome.addEventListener("click", () => {
@@ -4059,6 +4247,11 @@
   });
 
   document.addEventListener("keydown", (evt) => {
+    if (evt.code === "F11" || evt.key === "F11") {
+      evt.preventDefault();
+      toggleFullscreen();
+      return;
+    }
     if (evt.code === "Escape") {
       if (state.settingsOpen) {
         setSettingsPopoverOpen(false);
@@ -4137,6 +4330,7 @@
       setQuickQueueOpen(false);
     },
     async playTrackById(trackId) {
+      ensureAudioContext();
       const targetId = Number(trackId);
       if (!targetId) return;
       let idx = state.tracks.findIndex((t) => Number(t.track_id) === targetId);
@@ -4146,9 +4340,11 @@
           try {
             const res = await fetch(`/api/tracks/${encodeURIComponent(targetId)}`, { cache: "no-store" });
             if (res.ok) trackObj = await res.json();
-          } catch (_) {}
+          } catch (err) {
+            console.error("[DJUTA Audio] Error consultando pista por ID:", err);
+          }
         }
-        if (!trackObj || !trackObj.audio || !trackObj.audio.stream_url) return;
+        if (!resolveTrackStreamUrl(trackObj)) return;
         state.tracks.unshift(trackObj);
         state.tracksTotal = Math.max(state.tracksTotal, state.tracks.length);
         idx = 0;
@@ -4162,6 +4358,11 @@
     syncTopNavTabs,
   };
 
+  window.addEventListener("pywebviewready", () => {
+    initDesktopBridge();
+  });
+
   syncTopNavTabs();
+  initDesktopBridge();
   bootstrap();
 })();

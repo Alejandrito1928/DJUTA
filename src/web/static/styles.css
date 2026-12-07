@@ -427,6 +427,19 @@ body.is-tab-hidden .river-layer,
   background: rgba(255, 255, 255, 0.08);
 }
 
+.desktop-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(122, 31, 43, 0.45);
+  border: 1px solid rgba(212, 106, 126, 0.45);
+  color: #F7D6DB;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
 .macro-badge.is-untagged {
   background: rgba(255, 255, 255, 0.06);
   border-color: rgba(255, 255, 255, 0.14);
