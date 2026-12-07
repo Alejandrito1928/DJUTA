@@ -97,8 +97,6 @@ DJUTA/
 └── tests/                     # Pruebas unitarias
 ```
 
-Para ver los detalles de diseño de la base de datos y cómo se gestionan los límites de consulta en APIs externas, revisa **[docs/APRENDIZAJE.md](docs/APRENDIZAJE.md)** (asegúrate de tener ese archivo creado y subido al repositorio para que el enlace abra sin error).
-
 ---
 
 ## Aviso legal, propiedad intelectual y responsabilidad
