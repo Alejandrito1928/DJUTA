@@ -4531,6 +4531,42 @@ body.is-tab-hidden .river-layer,
   flex-shrink: 0;
 }
 
+.lib-inspector-quick-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  flex-shrink: 0;
+}
+
+.inspector-quick-btn-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.inspector-quick-btn {
+  width: 100%;
+  text-align: center;
+  font-size: 0.75rem;
+  padding: 6px 8px;
+}
+
+.inspector-quick-btn.is-active {
+  background: rgba(122, 31, 43, 0.68);
+  border-color: var(--accent-live);
+  color: #FFFFFF;
+}
+
+.maintenance-counters {
+  margin: 2px 0 6px;
+  color: #F2DCE0;
+  font-weight: 600;
+}
+
 .lib-inspector-panel {
   flex: 1 1 auto;
   min-height: 0;

@@ -42,6 +42,14 @@ def default_schema_path() -> Path:
     return default_project_root() / "docs" / "schema_3fn.sql"
 
 
+def active_local_track_sql(track_alias: str = "t") -> str:
+    """Predicado SQL consistente para pistas locales activas en library/ (audio_files.is_available = 1)."""
+    return (
+        f"EXISTS (SELECT 1 FROM audio_files af "
+        f"WHERE af.track_id = {track_alias}.track_id AND af.is_available = 1)"
+    )
+
+
 def get_connection(db_path: Path | str) -> sqlite3.Connection:
     """Abre conexión SQLite con STRICT/WAL/FK garantizados."""
     if sqlite3.sqlite_version_info < MIN_SQLITE_VERSION:

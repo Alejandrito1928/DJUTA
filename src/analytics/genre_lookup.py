@@ -20,10 +20,13 @@ from src.analytics.genre_normalizer import (
     normalize_genre_text,
     slugify_genre,
 )
+from src.core.db import active_local_track_sql
 from src.importers.catalog_resolver import canonicalize_title
 
 USER_AGENT = "DJUTA/1.0 (local-first)"
 DEFAULT_TIMEOUT_S = 7.0
+DEFAULT_BATCH_SIZE = 50
+DEFAULT_BATCH_PAUSE_S = 2.0
 MUSICBRAINZ_MIN_INTERVAL_S = 1.15
 ITUNES_MIN_INTERVAL_S = 0.85
 TRANSIENT_RETRY_BACKOFF_S = 1.25
@@ -116,8 +119,9 @@ def _fetch_json_with_retry(
             is_last = attempt >= attempts - 1
             if is_last or not _is_transient_network_error(str(exc)):
                 raise
-            if retry_backoff_s > 0.0:
-                sleep_fn(float(retry_backoff_s))
+            wait_s = float(retry_backoff_s) * (attempt + 1)
+            if wait_s > 0.0:
+                sleep_fn(wait_s)
             if rate_limiter is not None:
                 rate_limiter._last_call_ts = rate_limiter._clock_fn()
     raise LookupNetworkError("Error de red inesperado tras reintentos")
@@ -482,7 +486,13 @@ def auto_tag_tracks_genres(
     *,
     track_ids: Sequence[int] | None = None,
     only_untagged: bool | None = None,
+    only_missing: bool | None = None,
+    force: bool = False,
+    batch_size: int = DEFAULT_BATCH_SIZE,
     limit: int | None = None,
+    offset: int = 0,
+    process_all_batches: bool = False,
+    batch_pause_s: float = DEFAULT_BATCH_PAUSE_S,
     http_get_json: HttpGetJsonFn | None = None,
     sleep_fn: Callable[[float], None] | None = None,
     timeout_s: float = DEFAULT_TIMEOUT_S,
@@ -491,18 +501,20 @@ def auto_tag_tracks_genres(
     retry_backoff_s: float = TRANSIENT_RETRY_BACKOFF_S,
     max_retries: int = 1,
 ) -> dict[str, Any]:
-    """Auto-etiqueta pistas bajo demanda vía MusicBrainz + iTunes sin sobrescribir etiquetas manuales."""
+    """Auto-etiqueta pistas locales activas en lotes de 50 vía MusicBrainz + iTunes sin sobrescribir."""
     with con:
         ensure_macro_genres_seeded(con)
         ensure_base_genres_seeded(con)
 
     effective_sleep = sleep_fn if sleep_fn is not None else time.sleep
     explicit_ids = sorted({int(tid) for tid in track_ids if int(tid) > 0}) if track_ids else []
-    use_only_untagged = (len(explicit_ids) == 0) if only_untagged is None else bool(only_untagged)
+    if force or only_missing is False or only_untagged is False:
+        use_only_missing = False
+    else:
+        use_only_missing = True
 
-    where_clauses: list[str] = [
-        "EXISTS (SELECT 1 FROM audio_files af WHERE af.track_id = t.track_id AND af.is_available = 1)"
-    ]
+    local_sql = active_local_track_sql("t")
+    where_clauses: list[str] = [local_sql]
     params: list[Any] = []
 
     if explicit_ids:
@@ -510,15 +522,40 @@ def auto_tag_tracks_genres(
         where_clauses.append(f"t.track_id IN ({placeholders})")
         params.extend(explicit_ids)
 
-    if use_only_untagged:
+    if use_only_missing:
         where_clauses.append(
             "NOT EXISTS (SELECT 1 FROM track_genres tg WHERE tg.track_id = t.track_id)"
         )
 
-    limit_sql = ""
-    if limit is not None and int(limit) > 0:
-        limit_sql = "LIMIT ?"
-        params.append(int(limit))
+    where_sql = " AND ".join(where_clauses)
+    total_local_tracks = int(
+        con.execute(f"SELECT COUNT(*) FROM tracks t WHERE {local_sql};").fetchone()[0]
+    )
+    pending_before = int(
+        con.execute(f"SELECT COUNT(*) FROM tracks t WHERE {where_sql};", tuple(params)).fetchone()[0]
+    )
+
+    effective_batch_size = max(1, int(batch_size))
+    safe_offset = max(0, int(offset))
+    query_params: list[Any] = list(params)
+
+    if not process_all_batches:
+        fetch_limit = (
+            min(int(limit), effective_batch_size)
+            if (limit is not None and int(limit) > 0)
+            else effective_batch_size
+        )
+        limit_sql = "LIMIT ? OFFSET ?"
+        query_params.extend([fetch_limit, safe_offset])
+    else:
+        if limit is not None and int(limit) > 0:
+            limit_sql = "LIMIT ? OFFSET ?"
+            query_params.extend([int(limit), safe_offset])
+        elif safe_offset > 0:
+            limit_sql = "LIMIT -1 OFFSET ?"
+            query_params.append(safe_offset)
+        else:
+            limit_sql = ""
 
     rows = con.execute(
         f"""
@@ -535,12 +572,23 @@ def auto_tag_tracks_genres(
                 LIMIT 1
             ), '') AS primary_artist
         FROM tracks t
-        WHERE {' AND '.join(where_clauses)}
+        WHERE {where_sql}
         ORDER BY t.track_id ASC
         {limit_sql};
         """,
-        tuple(params),
+        tuple(query_params),
     ).fetchall()
+
+    chunks: list[list[sqlite3.Row]]
+    if not rows:
+        chunks = []
+    elif not process_all_batches:
+        chunks = [list(rows)]
+    else:
+        chunks = [
+            list(rows[i : i + effective_batch_size])
+            for i in range(0, len(rows), effective_batch_size)
+        ]
 
     mb_limiter = _RateLimiter(mb_min_interval_s, sleep_fn=effective_sleep)
     itunes_limiter = _RateLimiter(itunes_min_interval_s, sleep_fn=effective_sleep)
@@ -551,94 +599,124 @@ def auto_tag_tracks_genres(
     skipped_no_match = 0
     network_errors = 0
     updated_tracks: list[dict[str, Any]] = []
+    batch_summaries: list[dict[str, int]] = []
 
-    for row in rows:
-        processed += 1
-        tid = int(row["track_id"])
-        title = str(row["canonical_title"] or "")
-        artist = str(row["primary_artist"] or "")
-        track_lang = str(row["language"] or "unknown")
+    for chunk_idx, chunk in enumerate(chunks):
+        chunk_processed = 0
+        chunk_tagged = 0
+        chunk_no_match = 0
+        chunk_net_err = 0
 
-        outcome = lookup_genres_for_track(
-            title,
-            artist,
-            language=track_lang,
-            http_get_json=fetcher,
-            rate_limiter=mb_limiter,
-            itunes_rate_limiter=itunes_limiter,
-            sleep_fn=effective_sleep,
-            timeout_s=timeout_s,
-            max_retries=max_retries,
-            retry_backoff_s=retry_backoff_s,
-        )
+        for row in chunk:
+            processed += 1
+            chunk_processed += 1
+            tid = int(row["track_id"])
+            title = str(row["canonical_title"] or "")
+            artist = str(row["primary_artist"] or "")
+            track_lang = str(row["language"] or "unknown")
 
-        if not outcome.genres:
-            if outcome.network_error:
-                network_errors += 1
-            else:
-                skipped_no_match += 1
-            continue
-
-        added_genres: list[str] = []
-        with con:
-            for g_name in outcome.genres:
-                g_slug = slugify_genre(g_name)
-                g_row = con.execute(
-                    "SELECT genre_id FROM genres WHERE genre_slug = ? OR lower(genre_name) = lower(?) LIMIT 1;",
-                    (g_slug, g_name),
-                ).fetchone()
-                if g_row is None:
-                    cur_g = con.execute(
-                        "INSERT INTO genres (genre_slug, genre_name, macro_genre_slug) VALUES (?, ?, NULL);",
-                        (g_slug, g_name),
-                    )
-                    gid = int(cur_g.lastrowid)
-                else:
-                    gid = int(g_row[0])
-
-                cur_link = con.execute(
-                    "INSERT OR IGNORE INTO track_genres (track_id, genre_id) VALUES (?, ?);",
-                    (tid, gid),
-                )
-                if cur_link.rowcount == 1:
-                    added_genres.append(g_name)
-
-            genre_rows = con.execute(
-                """
-                SELECT g.genre_id, g.genre_slug, g.genre_name
-                FROM track_genres tg
-                JOIN genres g ON g.genre_id = tg.genre_id
-                WHERE tg.track_id = ?
-                ORDER BY lower(g.genre_name) ASC, g.genre_id ASC;
-                """,
-                (tid,),
-            ).fetchall()
-            all_names = [str(gr["genre_name"]) for gr in genre_rows]
-            macro = classify_macro_genre(all_names, con=con) if all_names else "otro"
-            con.execute(
-                "UPDATE tracks SET macro_genre_slug = ? WHERE track_id = ?;",
-                (macro if macro != "otro" else None, tid),
+            outcome = lookup_genres_for_track(
+                title,
+                artist,
+                language=track_lang,
+                http_get_json=fetcher,
+                rate_limiter=mb_limiter,
+                itunes_rate_limiter=itunes_limiter,
+                sleep_fn=effective_sleep,
+                timeout_s=timeout_s,
+                max_retries=max_retries,
+                retry_backoff_s=retry_backoff_s,
             )
 
-        tagged += 1
-        updated_tracks.append(
+            if not outcome.genres:
+                if outcome.network_error:
+                    network_errors += 1
+                    chunk_net_err += 1
+                else:
+                    skipped_no_match += 1
+                    chunk_no_match += 1
+                continue
+
+            added_genres: list[str] = []
+            with con:
+                for g_name in outcome.genres:
+                    g_slug = slugify_genre(g_name)
+                    g_row = con.execute(
+                        "SELECT genre_id FROM genres WHERE genre_slug = ? OR lower(genre_name) = lower(?) LIMIT 1;",
+                        (g_slug, g_name),
+                    ).fetchone()
+                    if g_row is None:
+                        cur_g = con.execute(
+                            "INSERT INTO genres (genre_slug, genre_name, macro_genre_slug) VALUES (?, ?, NULL);",
+                            (g_slug, g_name),
+                        )
+                        gid = int(cur_g.lastrowid)
+                    else:
+                        gid = int(g_row[0])
+
+                    cur_link = con.execute(
+                        "INSERT OR IGNORE INTO track_genres (track_id, genre_id) VALUES (?, ?);",
+                        (tid, gid),
+                    )
+                    if cur_link.rowcount == 1:
+                        added_genres.append(g_name)
+
+                genre_rows = con.execute(
+                    """
+                    SELECT g.genre_id, g.genre_slug, g.genre_name
+                    FROM track_genres tg
+                    JOIN genres g ON g.genre_id = tg.genre_id
+                    WHERE tg.track_id = ?
+                    ORDER BY lower(g.genre_name) ASC, g.genre_id ASC;
+                    """,
+                    (tid,),
+                ).fetchall()
+                all_names = [str(gr["genre_name"]) for gr in genre_rows]
+                macro = classify_macro_genre(all_names, con=con) if all_names else "otro"
+                con.execute(
+                    "UPDATE tracks SET macro_genre_slug = ? WHERE track_id = ?;",
+                    (macro if macro != "otro" else None, tid),
+                )
+
+            tagged += 1
+            chunk_tagged += 1
+            updated_tracks.append(
+                {
+                    "track_id": tid,
+                    "title": title,
+                    "artist": artist,
+                    "source": outcome.source,
+                    "added_genres": added_genres,
+                    "genres": all_names,
+                    "genre_items": [
+                        {
+                            "genre_id": int(gr["genre_id"]),
+                            "genre_slug": str(gr["genre_slug"]),
+                            "genre_name": str(gr["genre_name"]),
+                        }
+                        for gr in genre_rows
+                    ],
+                }
+            )
+
+        batch_summaries.append(
             {
-                "track_id": tid,
-                "title": title,
-                "artist": artist,
-                "source": outcome.source,
-                "added_genres": added_genres,
-                "genres": all_names,
-                "genre_items": [
-                    {
-                        "genre_id": int(gr["genre_id"]),
-                        "genre_slug": str(gr["genre_slug"]),
-                        "genre_name": str(gr["genre_name"]),
-                    }
-                    for gr in genre_rows
-                ],
+                "batch_index": chunk_idx + 1,
+                "processed": chunk_processed,
+                "tagged": chunk_tagged,
+                "skipped_no_match": chunk_no_match,
+                "network_errors": chunk_net_err,
             }
         )
+
+        if chunk_idx < len(chunks) - 1 and float(batch_pause_s) > 0.0:
+            effective_sleep(float(batch_pause_s))
+
+    remaining_pending = int(
+        con.execute(f"SELECT COUNT(*) FROM tracks t WHERE {where_sql};", tuple(params)).fetchone()[0]
+    )
+    unprocessed_remaining = max(0, pending_before - safe_offset - processed)
+    next_offset = (safe_offset + (processed - tagged)) if unprocessed_remaining > 0 else 0
 
     return {
         "status": "ok",
@@ -647,4 +725,13 @@ def auto_tag_tracks_genres(
         "skipped_no_match": skipped_no_match,
         "network_errors": network_errors,
         "updated_tracks": updated_tracks,
+        "batch_size": effective_batch_size,
+        "batches_executed": len(batch_summaries),
+        "total_local_tracks": total_local_tracks,
+        "pending_before": pending_before,
+        "remaining_pending": remaining_pending,
+        "unprocessed_remaining": unprocessed_remaining,
+        "has_more": remaining_pending > 0,
+        "next_offset": next_offset,
+        "batch_summaries": batch_summaries,
     }

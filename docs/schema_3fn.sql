@@ -168,14 +168,18 @@ CREATE TABLE IF NOT EXISTS genres (
 ) STRICT;
 
 INSERT OR IGNORE INTO genres (genre_slug, genre_name, macro_genre_slug) VALUES
-    ('salsa',          'Salsa',          'salsa_latina'),
-    ('regueton',       'Reguetón',       'reggaeton_urbano'),
-    ('latin-randb',    'Latin R&B',      'rnb_soul'),
-    ('funk-brasileno', 'Funk Brasileño', 'funk_br'),
-    ('pop',            'Pop',            'pop_clasico'),
-    ('clasicos',       'Clásicos',       'pop_clasico'),
-    ('electronica',    'Electrónica',    'electronica'),
-    ('anime-ost',      'Anime / OST',    'jpop_citypop');
+    ('salsa',              'Salsa',                'salsa_latina'),
+    ('regueton',           'Reguetón',             'reggaeton_urbano'),
+    ('latin-randb',        'Latin R&B',            'rnb_soul'),
+    ('randb-soul',         'R&B / Soul',           'rnb_soul'),
+    ('hip-hop-rap',        'Hip-Hop / Rap',        'pop_clasico'),
+    ('funk-brasileno',     'Funk Brasileño',       'funk_br'),
+    ('pop',                'Pop',                  'pop_clasico'),
+    ('clasicos',           'Clásicos',             'pop_clasico'),
+    ('electronica',        'Electrónica',          'electronica'),
+    ('anime-ost',          'Anime / OST',          'jpop_citypop'),
+    ('instrumental-piano', 'Instrumental / Piano', 'piano_estudio'),
+    ('indie-alternative',  'Indie / Alternative',  'pop_clasico');
 
 CREATE TABLE IF NOT EXISTS liked_tracks (
     track_id                INTEGER PRIMARY KEY REFERENCES tracks(track_id) ON DELETE CASCADE,

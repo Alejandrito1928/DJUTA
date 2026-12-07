@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 import re
+from typing import Iterable
 
 VALID_LANGUAGES: tuple[str, ...] = ("es", "en", "pt", "ja", "instrumental", "unknown")
 VALID_LANGUAGES_SET: frozenset[str] = frozenset(VALID_LANGUAGES)
+LANGUAGE_ALIASES: dict[str, str] = {"inst": "instrumental"}
+LANGUAGE_BADGE_CODES: dict[str, str] = {
+    "es": "ES",
+    "en": "EN",
+    "pt": "PT",
+    "ja": "JA",
+    "instrumental": "INST",
+}
 
 _LRC_TIMESTAMP_RE = re.compile(r"\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]|<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>")
 _LRC_META_TAG_RE = re.compile(r"^\s*\[(?:ar|ti|al|au|by|length|offset|re|ve|la):[^\]]*\]\s*$", re.IGNORECASE | re.MULTILINE)
@@ -13,7 +22,30 @@ _SECTION_MARKER_RE = re.compile(
     r"\[(?:intro|verse|pre-?chorus|chorus|bridge|outro|hook|refrain|rap|solo|instrumental|estribillo|coro|verso|puente)[^\]]*\]",
     re.IGNORECASE,
 )
-_INSTRUMENTAL_MARKER_RE = re.compile(r"\b(?:instrumental|off\s+vocal|karaoke\s+version)\b", re.IGNORECASE)
+_INSTRUMENTAL_MARKER_RE = re.compile(
+    r"\b(?:instrumental|off\s+vocal|karaoke(?:\s+version)?|solo\s+piano|piano\s+(?:version|cover)|study\s+piano)\b",
+    re.IGNORECASE,
+)
+_PURE_INSTRUMENTAL_LYRICS: frozenset[str] = frozenset({
+    "instrumental",
+    "musica instrumental",
+    "música instrumental",
+    "off vocal",
+    "karaoke",
+    "no lyrics",
+    "sin letra",
+    "inst",
+    "solo piano",
+})
+_DECORATIVE_CHARS_RE = re.compile(r"[♪♫\[\]\(\)\-\._\*:;,\.!\?\s]+")
+_INSTRUMENTAL_GENRE_TOKENS: tuple[str, ...] = (
+    "instrumental",
+    "piano",
+    "classical",
+    "neoclassical",
+    "modern classical",
+    "ambient",
+)
 _WORD_RE = re.compile(r"[A-Za-záéíóúüñçãõâêôàÁÉÍÓÚÜÑÇÃÕÂÊÔÀ']+")
 
 _ES_STOPWORDS: frozenset[str] = frozenset({
@@ -77,11 +109,57 @@ _PT_DISTINCTIVE: frozenset[str] = frozenset({
 })
 
 
-def _strip_lrc_markup(text: str) -> str:
+def try_normalize_language_code(raw: str | None) -> str | None:
+    """Normaliza códigos/alias de idioma ('INST' -> 'instrumental') o devuelve None si es inválido."""
+    if raw is None:
+        return None
+    norm = str(raw).strip().lower()
+    if not norm:
+        return None
+    norm = LANGUAGE_ALIASES.get(norm, norm)
+    return norm if norm in VALID_LANGUAGES_SET else None
+
+
+def normalize_language_code(raw: str | None) -> str:
+    """Normaliza código de idioma o lanza ValueError si no está soportado."""
+    normalized = try_normalize_language_code(raw)
+    if normalized is None:
+        raise ValueError(f"Idioma inválido: '{raw}'.")
+    return normalized
+
+
+def _strip_lrc_timestamps_and_meta(text: str) -> str:
     cleaned = _LRC_META_TAG_RE.sub(" ", text)
     cleaned = _LRC_TIMESTAMP_RE.sub(" ", cleaned)
+    return cleaned
+
+
+def _strip_lrc_markup(text: str) -> str:
+    cleaned = _strip_lrc_timestamps_and_meta(text)
     cleaned = _SECTION_MARKER_RE.sub(" ", cleaned)
     return cleaned
+
+
+def _is_pure_instrumental_lyrics(lyrics_no_ts: str) -> bool:
+    if not lyrics_no_ts:
+        return False
+    # Limpiar símbolos decorativos en bordes y colapsar espacios
+    collapsed = _DECORATIVE_CHARS_RE.sub(" ", lyrics_no_ts).strip().lower()
+    if not collapsed:
+        return False
+    return collapsed in _PURE_INSTRUMENTAL_LYRICS
+
+
+def _has_instrumental_genre_hint(genres: Iterable[str] | None) -> bool:
+    if not genres:
+        return False
+    for g in genres:
+        low = str(g or "").strip().lower()
+        if not low:
+            continue
+        if any(tok in low for tok in _INSTRUMENTAL_GENRE_TOKENS):
+            return True
+    return False
 
 
 def _count_japanese_chars(text: str) -> tuple[int, int, int]:
@@ -143,13 +221,25 @@ def detect_track_language(
     lyrics_text: str | None,
     title: str = "",
     artist: str = "",
+    *,
+    is_instrumental_hint: bool = False,
+    genres: Iterable[str] | None = None,
+    lrc_lang_meta: str | None = None,
 ) -> str:
     """Detecta idioma determinista offline ('es','en','pt','ja','instrumental','unknown')."""
     _ = artist  # Reservado sin inventar idioma por nombre de artista
-    cleaned_lyrics = _strip_lrc_markup(lyrics_text or "").strip()
+    lyrics_no_ts = _strip_lrc_timestamps_and_meta(lyrics_text or "").strip()
+
+    if _is_pure_instrumental_lyrics(lyrics_no_ts):
+        return "instrumental"
+
+    if try_normalize_language_code(lrc_lang_meta) == "instrumental":
+        return "instrumental"
+
+    cleaned_lyrics = _SECTION_MARKER_RE.sub(" ", lyrics_no_ts).strip()
 
     if cleaned_lyrics:
-        if cleaned_lyrics.lower() in ("instrumental", "[instrumental]"):
+        if _is_pure_instrumental_lyrics(cleaned_lyrics):
             return "instrumental"
 
         kana, kanji, latin_alpha = _count_japanese_chars(cleaned_lyrics)
@@ -167,7 +257,7 @@ def detect_track_language(
                 return lang
             return "unknown"
 
-    # Sin letras útiles (<15 palabras): análisis conservador sobre el título
+    # Sin letras útiles (<15 palabras): análisis conservador sobre el título y pistas instrumentales
     title_clean = str(title or "").strip()
     if title_clean:
         t_kana, t_kanji, _ = _count_japanese_chars(title_clean)
@@ -175,5 +265,8 @@ def detect_track_language(
             return "ja"
         if _INSTRUMENTAL_MARKER_RE.search(title_clean):
             return "instrumental"
+
+    if is_instrumental_hint or _has_instrumental_genre_hint(genres):
+        return "instrumental"
 
     return "unknown"

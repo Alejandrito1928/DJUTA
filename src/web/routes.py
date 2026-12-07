@@ -151,18 +151,34 @@ class FavoriteToggleRequest(BaseModel):
 
 
 class AutoTagGenresRequest(BaseModel):
-    """Parámetros para auto-etiquetado bajo demanda vía MusicBrainz + iTunes."""
+    """Parámetros para auto-etiquetado bajo demanda en lotes de 50 vía MusicBrainz + iTunes."""
 
     track_ids: list[int] | None = None
     only_untagged: bool | None = None
+    only_missing: bool | None = None
+    force: bool = False
+    batch_size: int = Field(default=50, ge=1, le=500)
     limit: int | None = Field(default=None, ge=1, le=500)
+    offset: int = Field(default=0, ge=0)
+    process_all_batches: bool = False
+
+
+class DetectLanguagesRequest(BaseModel):
+    """Parámetros para detección offline de idiomas en pistas locales activas."""
+
+    track_ids: list[int] | None = None
+    only_missing: bool = True
+    force: bool = False
+    batch_size: int = Field(default=50, ge=1, le=500)
+    limit: int | None = Field(default=None, ge=1, le=5000)
+    process_all_batches: bool = True
 
 
 class BatchTrackLanguageRequest(BaseModel):
     """Asigna manualmente el idioma a un lote de pistas."""
 
     track_ids: list[int] = Field(..., min_length=1, max_length=1000)
-    language: Literal["es", "en", "pt", "ja", "instrumental", "unknown"]
+    language: str = Field(..., min_length=1, max_length=24)
 
 
 class WrappedExclusionRequest(BaseModel):
@@ -650,12 +666,31 @@ def api_cleanup_orphan_records(
     return {"status": "ok", **summary}
 
 
+@router.get("/library/maintenance-stats")
+def api_library_maintenance_stats(request: Request) -> dict[str, int]:
+    """Devuelve contadores reales de mantenimiento sobre pistas locales activas de library/."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        return repository.get_local_maintenance_stats(con)
+
+
+@router.get("/library/filter-ids")
+def api_library_filter_ids(
+    request: Request,
+    kind: Literal["missing_genre", "missing_language"] = Query(...),
+) -> dict[str, Any]:
+    """Devuelve todos los track_id locales activos pendientes de género o idioma."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        return repository.list_pending_local_track_ids(con, kind=kind)
+
+
 @router.post("/library/auto-tag-genres")
 def api_auto_tag_genres(
     request: Request,
     body: AutoTagGenresRequest | None = None,
 ) -> dict[str, Any]:
-    """Auto-etiqueta géneros bajo demanda consultando MusicBrainz e iTunes Search."""
+    """Auto-etiqueta géneros en lotes de 50 bajo demanda consultando MusicBrainz e iTunes Search."""
     cfg = _get_config(request)
     req = body or AutoTagGenresRequest()
     with open_db(cfg.db_path) as con:
@@ -663,16 +698,35 @@ def api_auto_tag_genres(
             con,
             track_ids=req.track_ids,
             only_untagged=req.only_untagged,
+            only_missing=req.only_missing,
+            force=req.force,
+            batch_size=req.batch_size,
             limit=req.limit,
+            offset=req.offset,
+            process_all_batches=req.process_all_batches,
         )
 
 
 @router.post("/library/detect-languages")
-def api_detect_library_languages(request: Request) -> dict[str, Any]:
-    """Detecta idiomas 100 % offline sobre pistas con language='unknown' sin pisar manuales."""
+def api_detect_library_languages(
+    request: Request,
+    body: DetectLanguagesRequest | None = None,
+) -> dict[str, Any]:
+    """Detecta idiomas 100 % offline en pistas locales activas con language='unknown'."""
     cfg = _get_config(request)
+    req = body or DetectLanguagesRequest()
     with open_db(cfg.db_path) as con:
-        summary = repository.detect_library_languages(con, media_root=cfg.media_root)
+        summary = repository.detect_library_languages(
+            con,
+            media_root=cfg.media_root,
+            only_local=True,
+            only_missing=req.only_missing,
+            force=req.force,
+            batch_size=req.batch_size,
+            limit=req.limit,
+            track_ids=req.track_ids,
+            process_all_batches=req.process_all_batches,
+        )
     return {"status": "ok", **summary}
 
 

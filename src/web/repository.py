@@ -9,8 +9,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from src.analytics.genre_lookup import auto_tag_tracks_genres
-from src.analytics.language_detector import VALID_LANGUAGES_SET, detect_track_language
+from src.analytics.genre_lookup import DEFAULT_BATCH_SIZE, auto_tag_tracks_genres
+from src.analytics.language_detector import (
+    LANGUAGE_BADGE_CODES,
+    VALID_LANGUAGES_SET,
+    detect_track_language,
+    normalize_language_code,
+    try_normalize_language_code,
+)
+from src.core.db import active_local_track_sql
 from src.analytics.wrapped_engine import compute_wrapped_stats
 from src.analytics.genre_normalizer import (
     BASE_GENRES,
@@ -89,13 +96,24 @@ def _normalize_utc_iso(raw_ts: str | None) -> str:
 
 
 def get_library_summary(con: sqlite3.Connection) -> dict[str, int]:
-    """Devuelve contadores rápidos del estado de la biblioteca local."""
+    """Devuelve contadores rápidos del estado de la biblioteca local (separada del histórico)."""
     tracks_count = int(con.execute("SELECT COUNT(*) FROM tracks;").fetchone()[0])
-    playable_tracks_count = int(
-        con.execute(
-            "SELECT COUNT(DISTINCT track_id) FROM audio_files WHERE is_available = 1;"
-        ).fetchone()[0]
-    )
+    local_sql = active_local_track_sql("t")
+    local_row = con.execute(
+        f"""
+        SELECT
+            COUNT(*) AS playable_tracks_count,
+            COALESCE(SUM(CASE WHEN NOT EXISTS (
+                SELECT 1 FROM track_genres tg WHERE tg.track_id = t.track_id
+            ) THEN 1 ELSE 0 END), 0) AS local_untagged_genres_count,
+            COALESCE(SUM(CASE WHEN COALESCE(t.language, 'unknown') = 'unknown' THEN 1 ELSE 0 END), 0) AS local_unknown_language_count
+        FROM tracks t
+        WHERE {local_sql};
+        """
+    ).fetchone()
+    playable_tracks_count = int(local_row["playable_tracks_count"] or 0)
+    local_untagged_genres_count = int(local_row["local_untagged_genres_count"] or 0)
+    local_unknown_language_count = int(local_row["local_unknown_language_count"] or 0)
     albums_count = int(con.execute("SELECT COUNT(*) FROM albums;").fetchone()[0])
     macro_genres_count = int(con.execute("SELECT COUNT(*) FROM macro_genres;").fetchone()[0])
     play_events_count = int(con.execute("SELECT COUNT(*) FROM play_events;").fetchone()[0])
@@ -103,10 +121,63 @@ def get_library_summary(con: sqlite3.Connection) -> dict[str, int]:
     return {
         "tracks_count": tracks_count,
         "playable_tracks_count": playable_tracks_count,
+        "historical_only_tracks_count": max(0, tracks_count - playable_tracks_count),
+        "local_untagged_genres_count": local_untagged_genres_count,
+        "local_unknown_language_count": local_unknown_language_count,
+        "local_tagged_genres_count": max(0, playable_tracks_count - local_untagged_genres_count),
+        "local_known_language_count": max(0, playable_tracks_count - local_unknown_language_count),
+        "batch_size": DEFAULT_BATCH_SIZE,
         "albums_count": albums_count,
         "macro_genres_count": macro_genres_count,
         "play_events_count": play_events_count,
         "liked_tracks_count": liked_tracks_count,
+    }
+
+
+def get_local_maintenance_stats(con: sqlite3.Connection, *, batch_size: int = DEFAULT_BATCH_SIZE) -> dict[str, int]:
+    """Devuelve contadores reales de mantenimiento operando únicamente sobre library/."""
+    summary = get_library_summary(con)
+    eff_batch = max(1, int(batch_size))
+    missing_genre = int(summary["local_untagged_genres_count"])
+    missing_lang = int(summary["local_unknown_language_count"])
+    return {
+        "local_tracks_total": int(summary["playable_tracks_count"]),
+        "historical_only_tracks": int(summary["historical_only_tracks_count"]),
+        "missing_genre_count": missing_genre,
+        "missing_language_count": missing_lang,
+        "tagged_genre_count": int(summary["local_tagged_genres_count"]),
+        "known_language_count": int(summary["local_known_language_count"]),
+        "batch_size": eff_batch,
+        "missing_genre_batches": (missing_genre + eff_batch - 1) // eff_batch if missing_genre > 0 else 0,
+        "missing_language_batches": (missing_lang + eff_batch - 1) // eff_batch if missing_lang > 0 else 0,
+    }
+
+
+def list_pending_local_track_ids(con: sqlite3.Connection, *, kind: str) -> dict[str, Any]:
+    """Devuelve los track_id locales activos sin género o sin idioma asignado."""
+    norm_kind = str(kind or "").strip().lower()
+    local_sql = active_local_track_sql("t")
+    if norm_kind == "missing_genre":
+        cond = "NOT EXISTS (SELECT 1 FROM track_genres tg WHERE tg.track_id = t.track_id)"
+    elif norm_kind == "missing_language":
+        cond = "COALESCE(t.language, 'unknown') = 'unknown'"
+    else:
+        raise ValueError("kind debe ser 'missing_genre' o 'missing_language'.")
+
+    rows = con.execute(
+        f"""
+        SELECT t.track_id
+        FROM tracks t
+        WHERE {local_sql}
+          AND {cond}
+        ORDER BY lower(t.canonical_title) ASC, t.track_id ASC;
+        """
+    ).fetchall()
+    track_ids = [int(r[0]) for r in rows]
+    return {
+        "kind": norm_kind,
+        "total": len(track_ids),
+        "track_ids": track_ids,
     }
 
 
@@ -618,8 +689,8 @@ def list_tracks(
         where_clauses.append("taf.camelot_code = ?")
         params.append(camelot.strip().upper())
     if language and language.strip():
-        lang_norm = language.strip().lower()
-        if lang_norm in VALID_LANGUAGES_SET:
+        lang_norm = try_normalize_language_code(language)
+        if lang_norm is not None:
             where_clauses.append("COALESCE(t.language, 'unknown') = ?")
             params.append(lang_norm)
     if bpm_min is not None:
@@ -1451,17 +1522,35 @@ def list_genres(con: sqlite3.Connection) -> dict[str, Any]:
 
     untagged_playable_count = int(
         con.execute(
-            """
+            f"""
             SELECT COUNT(DISTINCT t.track_id)
             FROM tracks t
-            WHERE EXISTS (
-                SELECT 1 FROM audio_files af
-                WHERE af.track_id = t.track_id AND af.is_available = 1
-            )
+            WHERE {active_local_track_sql('t')}
               AND NOT EXISTS (
                 SELECT 1 FROM track_genres tg
                 WHERE tg.track_id = t.track_id
             );
+            """
+        ).fetchone()[0]
+    )
+
+    playable_tracks_count = int(
+        con.execute(
+            f"""
+            SELECT COUNT(DISTINCT t.track_id)
+            FROM tracks t
+            WHERE {active_local_track_sql('t')};
+            """
+        ).fetchone()[0]
+    )
+
+    unknown_language_playable_count = int(
+        con.execute(
+            f"""
+            SELECT COUNT(DISTINCT t.track_id)
+            FROM tracks t
+            WHERE {active_local_track_sql('t')}
+              AND COALESCE(t.language, 'unknown') = 'unknown';
             """
         ).fetchone()[0]
     )
@@ -1491,7 +1580,9 @@ def list_genres(con: sqlite3.Connection) -> dict[str, Any]:
             }
             for r in rows
         ],
+        "playable_tracks_count": playable_tracks_count,
         "untagged_playable_count": untagged_playable_count,
+        "unknown_language_playable_count": unknown_language_playable_count,
         "favorites_playable_count": favorites_playable_count,
     }
 
@@ -1931,14 +2022,24 @@ def auto_tag_genres(
     *,
     track_ids: list[int] | None = None,
     only_untagged: bool | None = None,
+    only_missing: bool | None = None,
+    force: bool = False,
+    batch_size: int = DEFAULT_BATCH_SIZE,
     limit: int | None = None,
+    offset: int = 0,
+    process_all_batches: bool = False,
 ) -> dict[str, Any]:
-    """Ejecuta auto-etiquetado bajo demanda con MusicBrainz + fallback iTunes Search."""
+    """Ejecuta auto-etiquetado bajo demanda en lotes de 50 con MusicBrainz + fallback iTunes Search."""
     return auto_tag_tracks_genres(
         con,
         track_ids=track_ids,
         only_untagged=only_untagged,
+        only_missing=only_missing,
+        force=force,
+        batch_size=batch_size,
         limit=limit,
+        offset=offset,
+        process_all_batches=process_all_batches,
     )
 
 
@@ -1984,9 +2085,7 @@ def list_compatible_tracks(
     q_norm = q.strip().lower() if q and q.strip() else ""
     genre_norm = genre.strip().lower() if genre and genre.strip() else ""
     camelot_norm = camelot.strip().upper() if camelot and camelot.strip() else ""
-    lang_norm = language.strip().lower() if language and language.strip() else ""
-    if lang_norm and lang_norm not in VALID_LANGUAGES_SET:
-        lang_norm = ""
+    lang_norm = try_normalize_language_code(language) or ""
 
     evaluated: list[tuple[Any, dict[str, Any]]] = []
     for cand in candidates:
@@ -2448,13 +2547,64 @@ def detect_library_languages(
     con: sqlite3.Connection,
     *,
     media_root: Path,
-) -> dict[str, int]:
-    """Detecta idiomas 100 % offline solo en pistas con language='unknown'."""
+    only_local: bool = True,
+    only_missing: bool = True,
+    force: bool = False,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    limit: int | None = None,
+    track_ids: list[int] | None = None,
+    process_all_batches: bool = True,
+) -> dict[str, Any]:
+    """Detecta idiomas 100 % offline en lotes de 50 solo sobre pistas locales activas pendientes."""
+    local_sql = active_local_track_sql("t")
+    total_local_tracks = int(
+        con.execute(f"SELECT COUNT(*) FROM tracks t WHERE {local_sql};").fetchone()[0]
+    )
+
+    explicit_ids = sorted({int(tid) for tid in track_ids if int(tid) > 0}) if track_ids else []
+    use_only_missing = (not force) and bool(only_missing)
+
+    where_clauses: list[str] = []
+    params: list[Any] = []
+    if only_local:
+        where_clauses.append(local_sql)
+    if explicit_ids:
+        placeholders = ",".join("?" for _ in explicit_ids)
+        where_clauses.append(f"t.track_id IN ({placeholders})")
+        params.extend(explicit_ids)
+    if use_only_missing:
+        where_clauses.append("COALESCE(t.language, 'unknown') = 'unknown'")
+
+    where_sql = " AND ".join(where_clauses) if where_clauses else "1 = 1"
+    pending_before = int(
+        con.execute(
+            f"SELECT COUNT(*) FROM tracks t WHERE {where_sql};",
+            tuple(params),
+        ).fetchone()[0]
+    )
+
+    effective_batch_size = max(1, int(batch_size))
+    query_params: list[Any] = list(params)
+    limit_sql = ""
+    if not process_all_batches:
+        fetch_limit = (
+            min(int(limit), effective_batch_size)
+            if (limit is not None and int(limit) > 0)
+            else effective_batch_size
+        )
+        limit_sql = "LIMIT ?"
+        query_params.append(fetch_limit)
+    elif limit is not None and int(limit) > 0:
+        limit_sql = "LIMIT ?"
+        query_params.append(int(limit))
+
     rows = con.execute(
-        """
+        f"""
         SELECT
             t.track_id,
             t.canonical_title,
+            t.is_instrumental,
+            t.macro_genre_slug,
             (
                 SELECT ar.canonical_name
                 FROM track_artists ta
@@ -2464,43 +2614,91 @@ def detect_library_languages(
                 LIMIT 1
             ) AS artist_name
         FROM tracks t
-        WHERE COALESCE(t.language, 'unknown') = 'unknown'
-        ORDER BY t.track_id ASC;
-        """
+        WHERE {where_sql}
+        ORDER BY t.track_id ASC
+        {limit_sql};
+        """,
+        tuple(query_params),
     ).fetchall()
 
+    selected_tids = [int(r["track_id"]) for r in rows]
+    genres_map = _fetch_track_genres_map(con, selected_tids) if selected_tids else {}
+
     processed = len(rows)
-    updates: list[tuple[str, int]] = []
-    for row in rows:
-        tid = int(row["track_id"])
-        lyr_payload = get_track_lyrics(con, tid, media_root=media_root)
-        lyrics_text = ""
-        if lyr_payload:
-            if lyr_payload.get("plain_lyrics"):
-                lyrics_text = str(lyr_payload["plain_lyrics"])
-            elif isinstance(lyr_payload.get("lines"), list) and lyr_payload["lines"]:
-                lyrics_text = "\n".join(str(ln.get("text") or "") for ln in lyr_payload["lines"])
+    updated = 0
+    instrumental_detected = 0
+    batches_executed = 0
 
-        detected = detect_track_language(
-            lyrics_text,
-            title=str(row["canonical_title"] or ""),
-            artist=str(row["artist_name"] or ""),
-        )
-        if detected != "unknown":
-            updates.append((detected, tid))
+    for idx in range(0, len(rows), effective_batch_size):
+        chunk = rows[idx : idx + effective_batch_size]
+        batches_executed += 1
+        updates: list[tuple[str, int]] = []
+        for row in chunk:
+            tid = int(row["track_id"])
+            lyr_payload = get_track_lyrics(con, tid, media_root=media_root)
+            lyrics_text = ""
+            lrc_lang_meta: str | None = None
+            if lyr_payload:
+                meta = lyr_payload.get("metadata")
+                if isinstance(meta, dict):
+                    lrc_lang_meta = meta.get("la")
+                if lyr_payload.get("plain_lyrics"):
+                    lyrics_text = str(lyr_payload["plain_lyrics"])
+                elif isinstance(lyr_payload.get("lines"), list) and lyr_payload["lines"]:
+                    lyrics_text = "\n".join(str(ln.get("text") or "") for ln in lyr_payload["lines"])
 
-    if updates:
-        with con:
-            con.executemany(
-                "UPDATE tracks SET language = ? WHERE track_id = ? AND COALESCE(language, 'unknown') = 'unknown';",
-                updates,
+            is_inst_hint = bool(int(row["is_instrumental"] or 0)) or (
+                str(row["macro_genre_slug"] or "") in ("piano_estudio", "instrumental_fondo")
             )
+            detected = detect_track_language(
+                lyrics_text,
+                title=str(row["canonical_title"] or ""),
+                artist=str(row["artist_name"] or ""),
+                is_instrumental_hint=is_inst_hint,
+                genres=genres_map.get(tid),
+                lrc_lang_meta=lrc_lang_meta,
+            )
+            if detected != "unknown":
+                updates.append((detected, tid))
+                if detected == "instrumental":
+                    instrumental_detected += 1
 
-    updated = len(updates)
+        if updates:
+            with con:
+                if use_only_missing:
+                    con.executemany(
+                        "UPDATE tracks SET language = ? WHERE track_id = ? AND COALESCE(language, 'unknown') = 'unknown';",
+                        updates,
+                    )
+                else:
+                    con.executemany(
+                        "UPDATE tracks SET language = ? WHERE track_id = ?;",
+                        updates,
+                    )
+            updated += len(updates)
+
+    remaining_pending = int(
+        con.execute(
+            f"""
+            SELECT COUNT(*)
+            FROM tracks t
+            WHERE {local_sql}
+              AND COALESCE(t.language, 'unknown') = 'unknown';
+            """
+        ).fetchone()[0]
+    )
+
     return {
         "processed": processed,
         "updated": updated,
         "unknown": processed - updated,
+        "instrumental_detected": instrumental_detected,
+        "pending_before": pending_before,
+        "remaining_pending": remaining_pending,
+        "total_local_tracks": total_local_tracks,
+        "batch_size": effective_batch_size,
+        "batches_executed": batches_executed,
+        "has_more": remaining_pending > 0,
     }
 
 
@@ -2511,9 +2709,7 @@ def batch_update_track_language(
     language: str,
 ) -> dict[str, Any]:
     """Asigna manualmente un idioma a un lote de pistas sin afectar otros campos."""
-    lang = str(language or "").strip().lower()
-    if lang not in VALID_LANGUAGES_SET:
-        raise ValueError(f"Idioma inválido: '{language}'.")
+    lang = normalize_language_code(language)
 
     clean_ids: list[int] = []
     seen: set[int] = set()
@@ -2533,6 +2729,7 @@ def batch_update_track_language(
         )
     return {
         "language": lang,
+        "language_code": LANGUAGE_BADGE_CODES.get(lang, lang.upper()),
         "updated_count": int(cur.rowcount),
         "track_ids": clean_ids,
     }

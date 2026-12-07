@@ -221,7 +221,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p_autotag = sub.add_parser(
         "auto-tag-genres",
         parents=[common],
-        help="Auto-etiqueta géneros bajo demanda con MusicBrainz e iTunes Search (opt-in).",
+        help="Auto-etiqueta géneros en lotes de 50 bajo demanda con MusicBrainz e iTunes Search (opt-in).",
     )
     p_autotag.add_argument(
         "--only-untagged",
@@ -230,10 +230,97 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Procesar solo pistas Sin género (por defecto activo; usar --no-only-untagged para todas).",
     )
     p_autotag.add_argument(
+        "--batch-size",
+        type=int,
+        default=50,
+        help="Tamaño del lote por tanda (por defecto 50).",
+    )
+    p_autotag.add_argument(
+        "--all-batches",
+        action="store_true",
+        help="Procesa todos los lotes pendientes de 50 en 50 con pausa entre tandas.",
+    )
+    p_autotag.add_argument(
+        "--force",
+        action="store_true",
+        help="Forzar re-consulta incluso en pistas que ya tienen género asignado.",
+    )
+    p_autotag.add_argument(
         "--limit",
         type=int,
         default=None,
         help="Máximo de pistas a consultar en esta ejecución.",
+    )
+
+    p_detect_lang = sub.add_parser(
+        "detect-languages",
+        parents=[common],
+        help="Detecta idiomas 100 %% offline en lotes de 50 sobre pistas locales activas pendientes.",
+    )
+    p_detect_lang.add_argument(
+        "--batch-size",
+        type=int,
+        default=50,
+        help="Tamaño del lote por tanda (por defecto 50).",
+    )
+    p_detect_lang.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Máximo de pistas locales a procesar.",
+    )
+    p_detect_lang.add_argument(
+        "--force",
+        action="store_true",
+        help="Reevalúa incluso pistas locales que ya tienen idioma asignado.",
+    )
+    p_detect_lang.add_argument(
+        "--root",
+        default=None,
+        help="Ruta base MEDIA_ROOT desde la cual leer archivos .lrc.",
+    )
+
+    p_enrich = sub.add_parser(
+        "enrich-library",
+        parents=[common],
+        help="Flujo integrado post-escaneo: detecta idiomas offline y auto-etiqueta géneros en lotes de 50.",
+    )
+    p_enrich.add_argument(
+        "--batch-size",
+        type=int,
+        default=50,
+        help="Tamaño de lote para idiomas y géneros (por defecto 50).",
+    )
+    p_enrich.add_argument(
+        "--all-batches",
+        action="store_true",
+        help="Procesa todas las tandas pendientes de 50 en 50 (por defecto procesa 1 lote de géneros).",
+    )
+    p_enrich.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Máximo de pistas a procesar.",
+    )
+    p_enrich.add_argument(
+        "--force",
+        action="store_true",
+        help="Forzar re-evaluación incluso en pistas que ya tienen idioma o género.",
+    )
+    p_enrich.add_argument(
+        "--skip-languages",
+        action="store_true",
+        help="Omite la detección offline de idiomas.",
+    )
+    p_enrich.add_argument(
+        "--skip-genres",
+        action="store_true",
+        help="Omite la consulta externa de géneros.",
+    )
+    p_enrich.add_argument(
+        "--root",
+        default=None,
+        help="Ruta base MEDIA_ROOT desde la cual leer archivos .lrc.",
     )
 
     sub.add_parser(
@@ -751,14 +838,106 @@ def main(argv: list[str] | None = None) -> int:
             res_tag = auto_tag_tracks_genres(
                 con,
                 only_untagged=bool(args.only_untagged),
+                only_missing=bool(args.only_untagged) and not bool(args.force),
+                force=bool(args.force),
+                batch_size=max(1, int(args.batch_size)),
                 limit=args.limit,
+                process_all_batches=bool(args.all_batches),
             )
             print(
-                f"AUTO-TAG OK | procesadas={res_tag['processed']} "
+                f"AUTO-TAG OK | lotes={res_tag['batches_executed']} "
+                f"| procesadas={res_tag['processed']} "
                 f"| etiquetadas={res_tag['tagged']} "
                 f"| sin_coincidencia={res_tag['skipped_no_match']} "
-                f"| errores_red={res_tag['network_errors']}"
+                f"| errores_red={res_tag['network_errors']} "
+                f"| pendientes_restantes={res_tag['remaining_pending']}"
             )
+            return 0
+
+        if args.command == "detect-languages":
+            from src.web.repository import detect_library_languages
+
+            if args.root:
+                r_path = Path(args.root)
+                media_root = (
+                    r_path.resolve()
+                    if r_path.is_absolute()
+                    else (cfg.project_root / r_path).resolve()
+                )
+            else:
+                media_root = cfg.media_root.resolve()
+
+            res_lang = detect_library_languages(
+                con,
+                media_root=media_root,
+                only_local=True,
+                only_missing=not bool(args.force),
+                force=bool(args.force),
+                batch_size=max(1, int(args.batch_size)),
+                limit=args.limit,
+                process_all_batches=True,
+            )
+            print(
+                f"IDIOMAS OK | locales_total={res_lang['total_local_tracks']} "
+                f"| lotes={res_lang['batches_executed']} "
+                f"| procesadas={res_lang['processed']} "
+                f"| detectadas={res_lang['updated']} "
+                f"| instrumental={res_lang['instrumental_detected']} "
+                f"| pendientes_restantes={res_lang['remaining_pending']}"
+            )
+            return 0
+
+        if args.command == "enrich-library":
+            from src.analytics.genre_lookup import auto_tag_tracks_genres
+            from src.web.repository import detect_library_languages
+
+            if args.root:
+                r_path = Path(args.root)
+                media_root = (
+                    r_path.resolve()
+                    if r_path.is_absolute()
+                    else (cfg.project_root / r_path).resolve()
+                )
+            else:
+                media_root = cfg.media_root.resolve()
+
+            batch_sz = max(1, int(args.batch_size))
+            if not args.skip_languages:
+                res_lang = detect_library_languages(
+                    con,
+                    media_root=media_root,
+                    only_local=True,
+                    only_missing=not bool(args.force),
+                    force=bool(args.force),
+                    batch_size=batch_sz,
+                    limit=args.limit,
+                    process_all_batches=True,
+                )
+                print(
+                    f"IDIOMAS OK | lotes={res_lang['batches_executed']} "
+                    f"| procesadas={res_lang['processed']} "
+                    f"| detectadas={res_lang['updated']} "
+                    f"| instrumental={res_lang['instrumental_detected']} "
+                    f"| pendientes_restantes={res_lang['remaining_pending']}"
+                )
+
+            if not args.skip_genres:
+                res_tag = auto_tag_tracks_genres(
+                    con,
+                    only_missing=not bool(args.force),
+                    force=bool(args.force),
+                    batch_size=batch_sz,
+                    limit=args.limit,
+                    process_all_batches=bool(args.all_batches),
+                )
+                print(
+                    f"GENEROS OK | lotes={res_tag['batches_executed']} "
+                    f"| procesadas={res_tag['processed']} "
+                    f"| etiquetadas={res_tag['tagged']} "
+                    f"| sin_coincidencia={res_tag['skipped_no_match']} "
+                    f"| errores_red={res_tag['network_errors']} "
+                    f"| pendientes_restantes={res_tag['remaining_pending']}"
+                )
             return 0
 
         if args.command == "library-stats":

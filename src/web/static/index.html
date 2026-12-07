@@ -134,6 +134,7 @@
 
     <div class="settings-field">
       <span class="settings-row-label">Mantenimiento local</span>
+      <p class="settings-hint maintenance-counters" id="maintenance-local-counters">Biblioteca local: comprobando pendientes…</p>
       <div class="settings-btn-row">
         <button type="button" class="settings-action-btn" id="btn-recalc-lufs">Recalcular -18 LUFS</button>
         <button type="button" class="settings-action-btn" id="btn-cleanup-orphans">Limpiar huérfanas</button>
@@ -591,7 +592,7 @@
             <option value="en">Inglés (EN)</option>
             <option value="pt">Portugués (PT)</option>
             <option value="ja">Japonés (JA)</option>
-            <option value="instrumental">Instrumental</option>
+            <option value="instrumental">Instrumental (INST)</option>
             <option value="unknown">Sin idioma</option>
           </select>
           <label class="select-visible-label mix-compat-toggle">
@@ -837,7 +838,7 @@
               <option value="en">Inglés (EN)</option>
               <option value="pt">Portugués (PT)</option>
               <option value="ja">Japonés (JA)</option>
-              <option value="instrumental">Instrumental</option>
+              <option value="instrumental">Instrumental (INST)</option>
               <option value="unknown">Sin idioma</option>
             </select>
             <select id="filter-sort" class="facet-select" aria-label="Ordenar biblioteca">
@@ -879,6 +880,18 @@
           <span class="lib-selection-pill" id="batch-selected-count">0 pistas seleccionadas</span>
         </div>
 
+        <div class="lib-inspector-quick-filters" aria-label="Selección rápida de pistas locales pendientes">
+          <div class="inspector-quick-btn-row">
+            <button type="button" class="batch-action-btn inspector-quick-btn" id="btn-select-missing-genre">
+              Sin género (0)
+            </button>
+            <button type="button" class="batch-action-btn inspector-quick-btn" id="btn-select-missing-language">
+              Sin idioma (0)
+            </button>
+          </div>
+          <p class="settings-hint hidden" id="inspector-filter-summary"></p>
+        </div>
+
         <div class="lib-inspector-autotag">
           <button type="button" class="batch-action-btn batch-auto-tag-btn" id="btn-auto-tag-library">
             Auto-etiquetar géneros
@@ -916,7 +929,7 @@
                   <option value="en">Inglés (EN)</option>
                   <option value="pt">Portugués (PT)</option>
                   <option value="ja">Japonés (JA)</option>
-                  <option value="instrumental">Instrumental</option>
+                  <option value="instrumental">Instrumental (INST)</option>
                   <option value="unknown">Sin idioma</option>
                 </select>
                 <button type="button" class="batch-action-btn" id="btn-batch-apply-language" disabled>Aplicar idioma</button>
