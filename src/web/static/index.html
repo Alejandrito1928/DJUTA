@@ -25,7 +25,7 @@
 
     <nav class="top-bar-actions" aria-label="Navegación principal">
       <div class="top-nav-tabs" role="tablist" aria-label="Vistas principales">
-        <button type="button" class="top-btn top-tab-btn is-active" id="btn-home" role="tab" aria-selected="true" title="Inicio estilo Spotify">
+        <button type="button" class="top-btn top-tab-btn is-active" id="btn-home" role="tab" aria-selected="true" title="Inicio">
           Inicio
         </button>
         <button type="button" class="top-btn top-tab-btn" id="btn-player" role="tab" aria-selected="false" title="Ir al Reproductor principal">
@@ -510,7 +510,7 @@
       </button>
     </section>
 
-    <!-- Centro protagonista: Editor Visual de Transiciones estilo Spotify -->
+    <!-- Centro protagonista: Editor Visual de Transiciones -->
     <section class="mix-visual-panel" id="mix-visual-panel" aria-label="Editor Visual de Transiciones">
       <div class="mix-visual-head">
         <div class="mix-visual-title-group">
@@ -518,6 +518,16 @@
         </div>
 
         <div class="mix-visual-controls">
+          <div class="mix-layer-group" id="mix-layer-group" role="group" aria-label="Capa editable de curva">
+            <button type="button" class="mix-chip-btn is-active" id="mix-layer-volume" data-layer="volume" aria-pressed="true">Volumen</button>
+            <button type="button" class="mix-chip-btn" id="mix-layer-vocal" data-layer="vocal" aria-pressed="false">Voz (Mid-Band)</button>
+          </div>
+
+          <div class="mix-node-controls" aria-label="Gestión de puntos de curva">
+            <button type="button" class="mix-nudge-btn mix-btn-remove-point" id="mix-btn-remove-point" disabled title="Eliminar el punto intermedio seleccionado (mínimo 3)">− Quitar punto</button>
+            <span class="mix-points-badge" id="mix-points-badge">Volumen · A: 4/10 · B: 4/10</span>
+          </div>
+
           <div class="mix-bars-group" id="mix-bars-group" role="group" aria-label="Duración en compases">
             <button type="button" class="mix-chip-btn" data-bars="2" aria-pressed="false">2 barras</button>
             <button type="button" class="mix-chip-btn is-active" data-bars="4" aria-pressed="true">4 barras</button>
@@ -564,9 +574,10 @@
       </div>
 
       <div class="mix-visual-save-row">
-        <span class="mix-visual-hint">Arrastra los nodos para moldear volumen o arrastra las ondas para alinear.</span>
+        <span class="mix-visual-hint">Doble clic en la línea para añadir punto (3–10) · Clic derecho o «− Quitar punto» para borrar · Arrastra ondas para alinear.</span>
         <div class="mix-save-row">
           <input type="text" id="mix-notes-input" class="search-input mix-notes-input" placeholder="Nota breve opcional (ej. Corte tardío en estribillo)…" maxlength="200" />
+          <button type="button" class="mix-row-btn mix-row-btn-danger hidden" id="mix-btn-delete-saved" title="Eliminar la transición guardada para esta pista">Eliminar guardada</button>
           <button type="button" class="batch-action-btn batch-action-primary" id="mix-btn-save">Guardar Transición</button>
         </div>
       </div>
@@ -665,7 +676,7 @@
 
   <!-- Contenedor principal compartido para Inicio (3 cols) y Biblioteca dedicada (2 cols) -->
   <section class="library-view" id="library-drawer" aria-label="Inicio y Biblioteca local">
-    <!-- Vista Inicio estilo Spotify en 3 columnas -->
+    <!-- Vista Inicio en 3 columnas -->
     <div class="home-view" id="home-view" aria-label="Inicio">
       <!-- Columna izquierda: Tu Biblioteca -->
       <aside class="lib-col lib-col-left" id="lib-col-left" aria-label="Tu Biblioteca">
@@ -934,6 +945,15 @@
               <button type="button" class="batch-action-btn" id="btn-create-genre" disabled>+ Crear</button>
             </div>
 
+            <div class="batch-genre-confirm hidden" id="genre-create-confirm" role="alert" aria-live="polite">
+              <p class="batch-genre-confirm-msg" id="genre-create-confirm-msg"></p>
+              <div class="batch-genre-confirm-actions">
+                <button type="button" class="batch-action-btn batch-action-primary" id="btn-confirm-genre-literal">Crear literal</button>
+                <button type="button" class="batch-action-btn" id="btn-confirm-genre-suggested">Usar sugerido</button>
+                <button type="button" class="clear-filters-btn" id="btn-cancel-genre-confirm">Cancelar</button>
+              </div>
+            </div>
+
             <div class="batch-actions-row">
               <button type="button" class="batch-action-btn batch-action-primary" id="btn-batch-add-genres" disabled>+ Añadir seleccionados</button>
               <button type="button" class="batch-action-btn batch-action-danger" id="btn-batch-remove-genres" disabled>− Quitar seleccionados</button>
@@ -976,7 +996,7 @@
         <div class="wrapped-title-block">
           <div class="wrapped-eyebrow-row">
             <span class="wrapped-eyebrow">ANALÍTICA LOCAL-FIRST</span>
-            <span class="wrapped-subtitle" id="wrapped-subtitle">Todo el historial · Spotify + Biblioteca local</span>
+            <span class="wrapped-subtitle" id="wrapped-subtitle">Todo el historial · Historial importado + Biblioteca local</span>
           </div>
           <h1>DJUTA Wrapped</h1>
         </div>
@@ -1035,9 +1055,8 @@
       <div class="wrapped-status-banner hidden" id="wrapped-status-banner" role="status" aria-live="polite"></div>
 
       <div class="wrapped-body-main" id="wrapped-body">
-        <section class="wrapped-hero-section" id="wrapped-hero-section" aria-label="Resumen general y anillos">
+        <section class="wrapped-hero-section" id="wrapped-hero-section" aria-label="Resumen general">
           <div class="wrapped-kpi-grid" id="wrapped-kpi-grid"></div>
-          <div class="wrapped-donuts-grid" id="wrapped-donuts-grid"></div>
         </section>
 
         <section class="wrapped-rankings-section" id="wrapped-rankings-section" aria-label="Podio Top 3 y Top 10">
@@ -1128,6 +1147,10 @@
               <div class="wrapped-svg-stage" id="wrapped-chart-weekday"></div>
             </article>
           </div>
+        </section>
+
+        <section class="wrapped-donuts-section" aria-label="Métricas de escucha">
+          <div class="wrapped-donuts-grid" id="wrapped-donuts-grid"></div>
         </section>
 
         <section class="wrapped-dj-section" aria-label="Perfil técnico DJ y Rage Skips">

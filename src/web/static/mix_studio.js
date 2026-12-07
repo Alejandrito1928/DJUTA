@@ -2,6 +2,7 @@
   "use strict";
 
   const DEFAULT_WAVEFORM_BINS = 240;
+  const DEFAULT_VOCAL_CURVE = [[0.0, 1.0], [0.5, 1.0], [1.0, 1.0]];
   const SYNC_RATE_MIN = 0.88;
   const SYNC_RATE_MAX = 1.12;
   const BPM_HALF_DOUBLE_TOLERANCE = 0.08;
@@ -107,9 +108,15 @@
     notesInput: document.getElementById("mix-notes-input"),
     btnSave: document.getElementById("mix-btn-save"),
 
-    // Editor Visual (Fase 5B)
+    // Editor Visual (Fase 5B + Fase 9)
     visualPanel: document.getElementById("mix-visual-panel"),
     visualCanvas: document.getElementById("mix-visual-canvas"),
+    layerGroup: document.getElementById("mix-layer-group"),
+    layerVolume: document.getElementById("mix-layer-volume"),
+    layerVocal: document.getElementById("mix-layer-vocal"),
+    btnRemovePoint: document.getElementById("mix-btn-remove-point"),
+    pointsBadge: document.getElementById("mix-points-badge"),
+    btnDeleteSaved: document.getElementById("mix-btn-delete-saved"),
     barsGroup: document.getElementById("mix-bars-group"),
     barsDuration: document.getElementById("mix-bars-duration"),
     presetsGroup: document.getElementById("mix-presets-group"),
@@ -154,17 +161,22 @@
     camelotKeys: [],
     compatibleByTrackId: new Map(),
     waveformCache: new Map(),
+    vocalCache: new Map(),
     transitions: [],
+    savedTransitionForDeckA: null,
     crossfaderPos: 0.0,
     monitorMode: "idle", // idle | solo_A | solo_B | crossfader | curves
     curveType: "equal_power",
     crossfadeSec: 8,
     overlapBars: 4,
     transitionPreset: "equal_power",
+    activeLayer: "volume", // volume | vocal
     presetsLoaded: false,
     presets: FALLBACK_PRESETS,
     deckACurve: FALLBACK_PRESETS.equal_power.deck_a.map((p) => [...p]),
     deckBCurve: FALLBACK_PRESETS.equal_power.deck_b.map((p) => [...p]),
+    deckAVocalCurve: DEFAULT_VOCAL_CURVE.map((p) => [...p]),
+    deckBVocalCurve: DEFAULT_VOCAL_CURVE.map((p) => [...p]),
     visualEditor: null,
     bassSwap: false,
     bpmSync: false,
@@ -196,6 +208,8 @@
         audio: mixAudioA,
         track: null,
         peaks: null,
+        vocalBins: null,
+        vocalSource: null,
         eq: { low: 0, mid: 0, high: 0 },
         nodes: null,
       },
@@ -204,6 +218,8 @@
         audio: mixAudioB,
         track: null,
         peaks: null,
+        vocalBins: null,
+        vocalSource: null,
         eq: { low: 0, mid: 0, high: 0 },
         nodes: null,
       },
@@ -297,6 +313,74 @@
     return { gainA: Math.cos(angle), gainB: Math.sin(angle) };
   }
 
+  function createMidSideVocalProcessor(ctx) {
+    const input = ctx.createGain();
+    input.gain.value = 1.0;
+    input.channelCount = 2;
+    input.channelCountMode = "explicit";
+    input.channelInterpretation = "speakers";
+
+    const splitter = ctx.createChannelSplitter(2);
+    const lToMid = ctx.createGain();
+    lToMid.gain.value = 0.5;
+    const rToMid = ctx.createGain();
+    rToMid.gain.value = 0.5;
+    const midSum = ctx.createGain();
+    midSum.gain.value = 1.0;
+
+    const lToSide = ctx.createGain();
+    lToSide.gain.value = 0.5;
+    const rToSide = ctx.createGain();
+    rToSide.gain.value = -0.5;
+    const sideSum = ctx.createGain();
+    sideSum.gain.value = 1.0;
+
+    const vocalMidLow = ctx.createBiquadFilter();
+    vocalMidLow.type = "peaking";
+    vocalMidLow.frequency.value = 750;
+    vocalMidLow.Q.value = 1.0;
+    vocalMidLow.gain.value = 0.0;
+
+    const vocalMidHigh = ctx.createBiquadFilter();
+    vocalMidHigh.type = "peaking";
+    vocalMidHigh.frequency.value = 2100;
+    vocalMidHigh.Q.value = 1.1;
+    vocalMidHigh.gain.value = 0.0;
+
+    const sideInvert = ctx.createGain();
+    sideInvert.gain.value = -1.0;
+
+    const merger = ctx.createChannelMerger(2);
+
+    input.connect(splitter);
+    splitter.connect(lToMid, 0);
+    splitter.connect(rToMid, 1);
+    lToMid.connect(midSum);
+    rToMid.connect(midSum);
+
+    splitter.connect(lToSide, 0);
+    splitter.connect(rToSide, 1);
+    lToSide.connect(sideSum);
+    rToSide.connect(sideSum);
+
+    midSum.connect(vocalMidLow);
+    vocalMidLow.connect(vocalMidHigh);
+
+    vocalMidHigh.connect(merger, 0, 0);
+    sideSum.connect(merger, 0, 0);
+    vocalMidHigh.connect(merger, 0, 1);
+    sideSum.connect(sideInvert);
+    sideInvert.connect(merger, 0, 1);
+
+    return { input, output: merger, vocalMidLow, vocalMidHigh };
+  }
+
+  function vocalFactorToDb(vocalFactor) {
+    const val = Number(vocalFactor);
+    const f = clamp(Number.isFinite(val) ? val : 1.0, 0.0, 1.0);
+    return (f - 1.0) * 26.0;
+  }
+
   function ensureMixAudioGraph() {
     if (mixState.audioCtx) return;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -330,17 +414,19 @@
       high.type = "highshelf";
       high.frequency.value = 3600;
 
+      const vocalProc = createMidSideVocalProcessor(ctx);
       const lufsGain = ctx.createGain();
       const fadeGain = ctx.createGain();
 
       source.connect(low);
       low.connect(mid);
       mid.connect(high);
-      high.connect(lufsGain);
+      high.connect(vocalProc.input);
+      vocalProc.output.connect(lufsGain);
       lufsGain.connect(fadeGain);
       fadeGain.connect(masterGain);
 
-      deck.nodes = { source, low, mid, high, lufsGain, fadeGain };
+      deck.nodes = { source, low, mid, high, vocalProc, lufsGain, fadeGain };
     }
 
     applyMixerParams(true);
@@ -409,7 +495,22 @@
     }
   }
 
-  function applyAudioGraphGains(gainA, gainB, bassOffsetA, bassOffsetB, immediate = false) {
+  function cloneVocalCurvePoints(curve) {
+    if (!Array.isArray(curve) || curve.length < 3) {
+      return DEFAULT_VOCAL_CURVE.map((pt) => [pt[0], pt[1]]);
+    }
+    return cloneCurvePoints(curve);
+  }
+
+  function applyAudioGraphGains(
+    gainA,
+    gainB,
+    bassOffsetA,
+    bassOffsetB,
+    immediate = false,
+    vocalFactorA = 1.0,
+    vocalFactorB = 1.0
+  ) {
     const baseVol = window.DJUTA_PLAYER && typeof window.DJUTA_PLAYER.getVolume === "function"
       ? window.DJUTA_PLAYER.getVolume()
       : 0.9;
@@ -422,12 +523,13 @@
         mixState.masterGain.gain.setTargetAtTime(clamp(Number(baseVol), 0, 1.5), now, 0.02);
       }
 
-      const applyDeck = (deck, fadeVal, bassOffset) => {
+      const applyDeck = (deck, fadeVal, bassOffset, vocalFactor) => {
         if (!deck.nodes) return;
         const lufsLin = clamp(getLufsLinearGain(deck.track), 0, 2.5);
         const lowDb = clamp(deck.eq.low + bassOffset, -30, 12);
         const midDb = clamp(deck.eq.mid, -24, 12);
         const highDb = clamp(deck.eq.high, -24, 12);
+        const vocalDb = vocalFactorToDb(vocalFactor);
 
         if (immediate) {
           deck.nodes.lufsGain.gain.setValueAtTime(lufsLin, now);
@@ -435,18 +537,26 @@
           deck.nodes.low.gain.setValueAtTime(lowDb, now);
           deck.nodes.mid.gain.setValueAtTime(midDb, now);
           deck.nodes.high.gain.setValueAtTime(highDb, now);
+          if (deck.nodes.vocalProc) {
+            deck.nodes.vocalProc.vocalMidLow.gain.setValueAtTime(vocalDb, now);
+            deck.nodes.vocalProc.vocalMidHigh.gain.setValueAtTime(vocalDb, now);
+          }
         } else {
           deck.nodes.lufsGain.gain.setTargetAtTime(lufsLin, now, 0.015);
           deck.nodes.fadeGain.gain.setTargetAtTime(fadeVal, now, 0.015);
           deck.nodes.low.gain.setTargetAtTime(lowDb, now, 0.015);
           deck.nodes.mid.gain.setTargetAtTime(midDb, now, 0.015);
           deck.nodes.high.gain.setTargetAtTime(highDb, now, 0.015);
+          if (deck.nodes.vocalProc) {
+            deck.nodes.vocalProc.vocalMidLow.gain.setTargetAtTime(vocalDb, now, 0.02);
+            deck.nodes.vocalProc.vocalMidHigh.gain.setTargetAtTime(vocalDb, now, 0.02);
+          }
         }
         deck.audio.volume = 1.0;
       };
 
-      applyDeck(mixState.decks.A, gainA, bassOffsetA);
-      applyDeck(mixState.decks.B, gainB, bassOffsetB);
+      applyDeck(mixState.decks.A, gainA, bassOffsetA, vocalFactorA);
+      applyDeck(mixState.decks.B, gainB, bassOffsetB, vocalFactorB);
       return;
     }
 
@@ -493,7 +603,9 @@
     inGain,
     progressT,
     bassSwapEnabled = mixState.bassSwap,
-    immediate = false
+    immediate = false,
+    outVocal = 1.0,
+    inVocal = 1.0
   ) {
     const safeOut = clamp(Number(outGain) || 0, 0, 1);
     const safeIn = clamp(Number(inGain) || 0, 0, 1);
@@ -512,6 +624,8 @@
     const gainB = fromDeckId === "A" ? safeIn : safeOut;
     const bassA = fromDeckId === "A" ? bassOut : bassIn;
     const bassB = fromDeckId === "A" ? bassIn : bassOut;
+    const vocalA = fromDeckId === "A" ? outVocal : inVocal;
+    const vocalB = fromDeckId === "A" ? inVocal : outVocal;
 
     if (el.crossfaderVal) {
       el.crossfaderVal.textContent = `A ${Math.round(gainA * 100)}% · B ${Math.round(gainB * 100)}%`;
@@ -522,7 +636,7 @@
     }
     mixState.monitorMode = "curves";
     updateMonitorIndicator(`Auto-Mix (${fromDeckId} → ${toDeckId})`);
-    applyAudioGraphGains(gainA, gainB, bassA, bassB, immediate);
+    applyAudioGraphGains(gainA, gainB, bassA, bassB, immediate, vocalA, vocalB);
   }
 
   function setSingleDeckSolo(deckId) {
@@ -531,7 +645,14 @@
     setCrossfader(isA ? 0.0 : 1.0, { keepMonitorMode: true });
   }
 
-  function applyCurveMixerGains(gainA, gainB, progressT, immediate = false) {
+  function applyCurveMixerGains(
+    gainA,
+    gainB,
+    progressT,
+    immediate = false,
+    vocalA = 1.0,
+    vocalB = 1.0
+  ) {
     const safeA = clamp(Number(gainA) || 0, 0, 1);
     const safeB = clamp(Number(gainB) || 0, 0, 1);
     const t = clamp(Number(progressT) || 0, 0, 1);
@@ -550,7 +671,7 @@
     }
     mixState.monitorMode = "curves";
     updateMonitorIndicator();
-    applyAudioGraphGains(safeA, safeB, bassOffsetA, bassOffsetB, immediate);
+    applyAudioGraphGains(safeA, safeB, bassOffsetA, bassOffsetB, immediate, vocalA, vocalB);
   }
 
   function applyPlaybackRate(audioEl, rate) {
@@ -804,6 +925,22 @@
     const activeColor = deckId === "A" ? "#F472B6" : "#4ADE80";
     const idleColor = deck.track ? "rgba(245, 247, 250, 0.34)" : "rgba(245, 247, 250, 0.12)";
 
+    // Bandas vocales detectadas (.lrc o DSP 300 Hz - 3.5 kHz, 0 VRAM)
+    if (Array.isArray(deck.vocalBins) && deck.vocalBins.length > 0) {
+      const vn = deck.vocalBins.length;
+      const vStep = w / vn;
+      for (let j = 0; j < vn; j++) {
+        const val = Number(deck.vocalBins[j]) || 0;
+        if (val > 0.30) {
+          const alpha = 0.08 + clamp(val, 0, 1) * 0.16;
+          ctx.fillStyle = `rgba(251, 191, 36, ${alpha.toFixed(3)})`;
+          ctx.fillRect(j * vStep, 0, Math.max(1, vStep + 0.5), h);
+          ctx.fillStyle = "rgba(251, 191, 36, 0.72)";
+          ctx.fillRect(j * vStep, h - 3, Math.max(1, vStep + 0.5), 3);
+        }
+      }
+    }
+
     for (let i = 0; i < n; i++) {
       const frac = i / n;
       const amp = clamp(Number(peaks[i]) || 0.08, 0.05, 1.0);
@@ -929,6 +1066,159 @@
         }
       }
     } catch (_) {}
+  }
+
+  function buildVocalBinsFromLrcLines(lines, durationSec, binCount = 240) {
+    const bins = new Array(binCount).fill(0);
+    if (!Array.isArray(lines) || !lines.length || !Number.isFinite(durationSec) || durationSec <= 0) {
+      return bins;
+    }
+    const clean = [];
+    for (const line of lines) {
+      const t = Number(line.time_sec);
+      const txt = String(line.text || "").trim();
+      if (!Number.isFinite(t) || t < 0 || !txt || /^\[.*\]$/.test(txt) || /^[♪♫•·.\s-]+$/.test(txt)) continue;
+      clean.push(t);
+    }
+    clean.sort((a, b) => a - b);
+    for (let i = 0; i < clean.length; i++) {
+      const startSec = clean[i];
+      const nextSec = i + 1 < clean.length ? clean[i + 1] : Math.min(durationSec, startSec + 4.0);
+      const endSec = Math.min(durationSec, startSec + Math.min(5.2, Math.max(1.2, (nextSec - startSec) * 0.92)));
+      const b0 = clamp(Math.floor((startSec / durationSec) * binCount), 0, binCount - 1);
+      const b1 = clamp(Math.ceil((endSec / durationSec) * binCount), b0 + 1, binCount);
+      for (let b = b0; b < b1; b++) {
+        bins[b] = 0.88;
+      }
+    }
+    return bins;
+  }
+
+  function computeMidBandVocalBinsFromBuffer(audioBuffer, binCount = 240) {
+    const bins = new Array(binCount).fill(0);
+    if (!audioBuffer || !audioBuffer.length || !audioBuffer.sampleRate) return bins;
+    const sr = audioBuffer.sampleRate;
+    const len = audioBuffer.length;
+    const ch0 = audioBuffer.getChannelData(0);
+    const ch1 = audioBuffer.numberOfChannels > 1 ? audioBuffer.getChannelData(1) : ch0;
+
+    // Bandpass RBJ biquad centrada en ~1050 Hz (banda vocal ~300 Hz - 3.5 kHz, 0 VRAM)
+    const f0 = Math.min(1150, sr * 0.22);
+    const w0 = (2 * Math.PI * f0) / sr;
+    const Q = 0.68;
+    const alpha = Math.sin(w0) / (2 * Q);
+    const cosw0 = Math.cos(w0);
+    const b0 = alpha;
+    const b1 = 0;
+    const b2 = -alpha;
+    const a0 = 1 + alpha;
+    const a1 = -2 * cosw0;
+    const a2 = 1 - alpha;
+    const nb0 = b0 / a0;
+    const nb1 = b1 / a0;
+    const nb2 = b2 / a0;
+    const na1 = a1 / a0;
+    const na2 = a2 / a0;
+
+    const samplesPerBin = Math.max(1, Math.floor(len / binCount));
+    const stride = Math.max(1, Math.floor(samplesPerBin / 160));
+    let x1 = 0;
+    let x2 = 0;
+    let y1 = 0;
+    let y2 = 0;
+    const rawRms = new Array(binCount).fill(0);
+
+    for (let b = 0; b < binCount; b++) {
+      const start = b * samplesPerBin;
+      const end = b === binCount - 1 ? len : Math.min(len, start + samplesPerBin);
+      let sumSq = 0;
+      let count = 0;
+      for (let i = start; i < end; i += stride) {
+        const midSample = 0.5 * (ch0[i] + ch1[i]);
+        const y0 = nb0 * midSample + nb1 * x1 + nb2 * x2 - na1 * y1 - na2 * y2;
+        x2 = x1;
+        x1 = midSample;
+        y2 = y1;
+        y1 = y0;
+        sumSq += y0 * y0;
+        count++;
+      }
+      rawRms[b] = count > 0 ? Math.sqrt(sumSq / count) : 0;
+    }
+
+    const sorted = [...rawRms].sort((a, b) => a - b);
+    const refLevel = Math.max(1e-5, sorted[Math.floor(sorted.length * 0.88)] || sorted[sorted.length - 1] || 1e-4);
+    for (let b = 0; b < binCount; b++) {
+      const norm = clamp(rawRms[b] / refLevel, 0, 1);
+      bins[b] = norm >= 0.36 ? Number(norm.toFixed(3)) : Number((norm * 0.45).toFixed(3));
+    }
+    return bins;
+  }
+
+  async function fetchVocalActivityForDeck(deckId, track) {
+    if (!track || !track.track_id) return;
+    const trackId = Number(track.track_id);
+    if (mixState.vocalCache.has(trackId)) {
+      const cached = mixState.vocalCache.get(trackId);
+      if (mixState.decks[deckId].track && Number(mixState.decks[deckId].track.track_id) === trackId) {
+        mixState.decks[deckId].vocalBins = cached.bins;
+        mixState.decks[deckId].vocalSource = cached.source;
+        drawDeckWaveform(deckId);
+        syncVisualEditor();
+      }
+      return;
+    }
+
+    const estDur = track.duration_ms ? Number(track.duration_ms) / 1000.0 : getTrackDurationSec(mixState.decks[deckId]);
+
+    try {
+      const lyrRes = await fetch(`/api/tracks/${trackId}/lyrics`, { cache: "no-store" });
+      if (lyrRes.ok) {
+        const lyrData = await lyrRes.json();
+        if (lyrData && (lyrData.is_synced || lyrData.has_lrc) && Array.isArray(lyrData.lines) && lyrData.lines.length > 0 && estDur > 1) {
+          const bins = buildVocalBinsFromLrcLines(lyrData.lines, estDur, 240);
+          if (bins.some((v) => v > 0.3)) {
+            const entry = { bins, source: "lrc" };
+            mixState.vocalCache.set(trackId, entry);
+            if (mixState.decks[deckId].track && Number(mixState.decks[deckId].track.track_id) === trackId) {
+              mixState.decks[deckId].vocalBins = bins;
+              mixState.decks[deckId].vocalSource = "lrc";
+              drawDeckWaveform(deckId);
+              syncVisualEditor();
+            }
+            return;
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (!track.audio || !track.audio.stream_url) return;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    let tempCtx = null;
+    try {
+      const audioRes = await fetch(track.audio.stream_url, { cache: "force-cache" });
+      if (!audioRes.ok) return;
+      const arrBuf = await audioRes.arrayBuffer();
+      if (!arrBuf || arrBuf.byteLength === 0 || arrBuf.byteLength > 85 * 1024 * 1024) return;
+      const decodeCtx = mixState.audioCtx || (tempCtx = new AudioCtx());
+      const audioBuffer = await decodeCtx.decodeAudioData(arrBuf);
+      const bins = computeMidBandVocalBinsFromBuffer(audioBuffer, 240);
+      const entry = { bins, source: "dsp" };
+      mixState.vocalCache.set(trackId, entry);
+      if (mixState.decks[deckId].track && Number(mixState.decks[deckId].track.track_id) === trackId) {
+        mixState.decks[deckId].vocalBins = bins;
+        mixState.decks[deckId].vocalSource = "dsp";
+        drawDeckWaveform(deckId);
+        syncVisualEditor();
+      }
+    } catch (_) {
+    } finally {
+      if (tempCtx && typeof tempCtx.close === "function") {
+        tempCtx.close().catch(() => {});
+      }
+    }
   }
 
   function evaluateLocalFallbackCompat(trackA, trackB) {
@@ -1060,17 +1350,56 @@
     syncSaveButtonState();
   }
 
+  function updateNodeControlsUI(selInfo = null) {
+    const info = selInfo || (mixState.visualEditor && typeof mixState.visualEditor.getSelectionInfo === "function"
+      ? mixState.visualEditor.getSelectionInfo()
+      : null);
+    const activeCountA = Array.isArray(mixState.activeLayer === "vocal" ? mixState.deckAVocalCurve : mixState.deckACurve)
+      ? (mixState.activeLayer === "vocal" ? mixState.deckAVocalCurve : mixState.deckACurve).length
+      : 4;
+    const activeCountB = Array.isArray(mixState.activeLayer === "vocal" ? mixState.deckBVocalCurve : mixState.deckBCurve)
+      ? (mixState.activeLayer === "vocal" ? mixState.deckBVocalCurve : mixState.deckBCurve).length
+      : 4;
+    const countA = info ? Number(info.countA || activeCountA) : activeCountA;
+    const countB = info ? Number(info.countB || activeCountB) : activeCountB;
+    if (el.btnRemovePoint) {
+      el.btnRemovePoint.disabled = !(info && info.canRemove);
+    }
+    if (el.pointsBadge) {
+      el.pointsBadge.textContent = `Nodos A: ${countA} · B: ${countB} (3–10)`;
+    }
+  }
+
+  function setActiveVisualLayer(layer) {
+    mixState.activeLayer = layer === "vocal" ? "vocal" : "volume";
+    if (el.layerVolume) {
+      const isVol = mixState.activeLayer === "volume";
+      el.layerVolume.classList.toggle("is-active", isVol);
+      el.layerVolume.setAttribute("aria-pressed", isVol ? "true" : "false");
+    }
+    if (el.layerVocal) {
+      const isVoc = mixState.activeLayer === "vocal";
+      el.layerVocal.classList.toggle("is-active", isVoc);
+      el.layerVocal.classList.toggle("is-vocal-active", isVoc);
+      el.layerVocal.setAttribute("aria-pressed", isVoc ? "true" : "false");
+    }
+    syncVisualEditor();
+  }
+
   function ensureVisualEditorInstance() {
     if (mixState.visualEditor || !el.visualCanvas) return mixState.visualEditor;
     const api = getVisualApi();
     if (!api || typeof api.create !== "function") return null;
     mixState.visualEditor = api.create({
       canvas: el.visualCanvas,
-      onCurvesChange: (curveA, curveB, presetName) => {
+      onCurvesChange: (curveA, curveB, vocalCurveA, vocalCurveB, presetName) => {
         mixState.deckACurve = cloneCurvePoints(curveA);
         mixState.deckBCurve = cloneCurvePoints(curveB);
+        mixState.deckAVocalCurve = cloneVocalCurvePoints(vocalCurveA);
+        mixState.deckBVocalCurve = cloneVocalCurvePoints(vocalCurveB);
         mixState.transitionPreset = presetName || "custom";
         updateVisualSummaryAndButtons();
+        updateNodeControlsUI();
       },
       onOutPointChange: (nextOutSec) => {
         setOutPointSec(nextOutSec, { skipVisualSync: true });
@@ -1080,6 +1409,9 @@
         setInPointSec(nextInSec, { skipVisualSync: true });
         updateVisualSummaryAndButtons();
       },
+      onSelectionChange: (selInfo) => {
+        updateNodeControlsUI(selInfo);
+      },
     });
     return mixState.visualEditor;
   }
@@ -1087,18 +1419,26 @@
   function syncVisualEditor() {
     updateVisualSummaryAndButtons();
     const editor = ensureVisualEditorInstance();
-    if (!editor) return;
+    if (!editor) {
+      updateNodeControlsUI();
+      return;
+    }
     const deckA = mixState.decks.A;
     const deckB = mixState.decks.B;
     editor.setState({
+      activeLayer: mixState.activeLayer,
       deckA: {
         peaks: deckA.peaks,
+        vocalBins: deckA.vocalBins,
+        vocalSource: deckA.vocalSource,
         durationSec: getTrackDurationSec(deckA),
         bpm: deckA.track && deckA.track.audio_features ? Number(deckA.track.audio_features.bpm) : null,
         title: deckA.track ? deckA.track.title : "Sin pista",
       },
       deckB: {
         peaks: deckB.peaks,
+        vocalBins: deckB.vocalBins,
+        vocalSource: deckB.vocalSource,
         durationSec: getTrackDurationSec(deckB),
         bpm: deckB.track && deckB.track.audio_features ? Number(deckB.track.audio_features.bpm) : null,
         title: deckB.track ? deckB.track.title : "Sin pista",
@@ -1110,7 +1450,10 @@
       overlapBars: mixState.overlapBars,
       deckACurve: mixState.deckACurve,
       deckBCurve: mixState.deckBCurve,
+      deckAVocalCurve: mixState.deckAVocalCurve,
+      deckBVocalCurve: mixState.deckBVocalCurve,
     });
+    updateNodeControlsUI();
   }
 
   function applyBarLength(bars, options = {}) {
@@ -1200,6 +1543,9 @@
 
     deck.track = track;
     deck.peaks = mixState.waveformCache.get(track.track_id) || null;
+    const cachedVocal = mixState.vocalCache.get(Number(track.track_id));
+    deck.vocalBins = cachedVocal ? cachedVocal.bins : null;
+    deck.vocalSource = cachedVocal ? cachedVocal.source : null;
     deck.audio.src = track.audio.stream_url;
     deck.audio.load();
 
@@ -1234,6 +1580,11 @@
       syncVisualEditor();
     }
     fetchWaveformForDeck(deckId, track.track_id);
+    fetchVocalActivityForDeck(deckId, track);
+
+    if (deckId === "A" && !options.skipSavedLookup) {
+      refreshSavedTransitionForDeckA(track.track_id);
+    }
 
     if (!options.skipCompatRefresh) {
       if (deckId === "A") {
@@ -1435,7 +1786,9 @@
         const progress = clamp(elapsedSec / mixState.preview.durationSec, 0, 1);
         const gainA = evaluateCurveGain(mixState.deckACurve, progress);
         const gainB = evaluateCurveGain(mixState.deckBCurve, progress);
-        applyCurveMixerGains(gainA, gainB, progress, false);
+        const vocalA = evaluateCurveGain(mixState.deckAVocalCurve, progress);
+        const vocalB = evaluateCurveGain(mixState.deckBVocalCurve, progress);
+        applyCurveMixerGains(gainA, gainB, progress, false, vocalA, vocalB);
         if (el.crossfader) {
           el.crossfader.value = String(Math.round(progress * 100));
         }
@@ -1450,7 +1803,8 @@
           mixState.preview.phase = "post_roll";
           mixState.preview.postStartPerf = now;
           const endGainB = evaluateCurveGain(mixState.deckBCurve, 1.0);
-          applyCurveMixerGains(0.0, endGainB, 1.0, false);
+          const endVocalB = evaluateCurveGain(mixState.deckBVocalCurve, 1.0);
+          applyCurveMixerGains(0.0, endGainB, 1.0, false, 1.0, endVocalB);
           setStatus(`Post-mezcla sobre "${deckB.track.title}"…`);
         }
       } else if (mixState.preview.phase === "post_roll") {
@@ -1713,31 +2067,40 @@
 
     mixState.curveType = tr.curve_type || "equal_power";
 
-    const savedBars = tr.overlap_bars !== undefined && tr.overlap_bars !== null ? Number(tr.overlap_bars) : 4;
+    const savedBars = tr.bars !== undefined && tr.bars !== null
+      ? Number(tr.bars)
+      : (tr.overlap_bars !== undefined && tr.overlap_bars !== null ? Number(tr.overlap_bars) : 4);
     mixState.overlapBars = [0, 2, 4, 8].includes(savedBars) ? savedBars : 4;
     mixState.crossfadeSec = Number(tr.crossfade_sec || 8);
 
-    let parsedA = Array.isArray(tr.deck_a_curve) ? tr.deck_a_curve : null;
-    let parsedB = Array.isArray(tr.deck_b_curve) ? tr.deck_b_curve : null;
-    if (!parsedA && tr.deck_a_curve_json) {
-      try {
-        parsedA = JSON.parse(tr.deck_a_curve_json);
-      } catch (_) {}
-    }
-    if (!parsedB && tr.deck_b_curve_json) {
-      try {
-        parsedB = JSON.parse(tr.deck_b_curve_json);
-      } catch (_) {}
-    }
+    const parseMaybeCurve = (arrField, jsonField) => {
+      if (Array.isArray(arrField) && arrField.length >= 2) return arrField;
+      if (jsonField) {
+        try {
+          const parsed = JSON.parse(jsonField);
+          if (Array.isArray(parsed) && parsed.length >= 2) return parsed;
+        } catch (_) {}
+      }
+      return null;
+    };
+
+    const parsedVolA = parseMaybeCurve(tr.volume_curve_a, tr.volume_curve_a_json)
+      || parseMaybeCurve(tr.deck_a_curve, tr.deck_a_curve_json);
+    const parsedVolB = parseMaybeCurve(tr.volume_curve_b, tr.volume_curve_b_json)
+      || parseMaybeCurve(tr.deck_b_curve, tr.deck_b_curve_json);
+    const parsedVocA = parseMaybeCurve(tr.vocal_curve_a, tr.vocal_curve_a_json);
+    const parsedVocB = parseMaybeCurve(tr.vocal_curve_b, tr.vocal_curve_b_json);
 
     const savedPreset = tr.transition_preset || "equal_power";
-    if (Array.isArray(parsedA) && parsedA.length >= 2 && Array.isArray(parsedB) && parsedB.length >= 2) {
+    if (parsedVolA && parsedVolB) {
       mixState.transitionPreset = savedPreset;
-      mixState.deckACurve = cloneCurvePoints(parsedA);
-      mixState.deckBCurve = cloneCurvePoints(parsedB);
+      mixState.deckACurve = cloneCurvePoints(parsedVolA);
+      mixState.deckBCurve = cloneCurvePoints(parsedVolB);
     } else {
       applyTransitionPreset(savedPreset);
     }
+    mixState.deckAVocalCurve = cloneVocalCurvePoints(parsedVocA);
+    mixState.deckBVocalCurve = cloneVocalCurvePoints(parsedVocB);
 
     mixState.bassSwap = Boolean(tr.bass_swap);
     updateBassSwapUI();
@@ -1745,13 +2108,23 @@
     mixState.bpmSync = Boolean(tr.bpm_sync);
     if (el.notesInput) el.notesInput.value = tr.notes || "";
 
+    const outSecVal = tr.out_sec !== undefined && tr.out_sec !== null
+      ? Number(tr.out_sec)
+      : Number(tr.out_point_sec || 0);
+    const inSecVal = tr.in_sec !== undefined && tr.in_sec !== null
+      ? Number(tr.in_sec)
+      : Number(tr.in_point_sec || 0);
+
     await loadTrackIntoDeck("A", fromTrack, {
-      outPointSec: Number(tr.out_point_sec || 0),
+      outPointSec: outSecVal,
       preserveDuration: true,
+      skipSavedLookup: true,
     });
     await loadTrackIntoDeck("B", toTrack, {
-      inPointSec: Number(tr.in_point_sec || 0),
+      inPointSec: inSecVal,
     });
+    mixState.savedTransitionForDeckA = tr;
+    syncDeleteSavedBtnState();
     mixState.monitorMode = "idle";
     setCrossfader(0.0, { keepMonitorMode: true });
     applyBarLength(mixState.overlapBars, { preserveDuration: true });
@@ -1785,6 +2158,8 @@
       transition_preset: String(mixState.transitionPreset || "equal_power"),
       deck_a_curve_json: normalizeCurveForSignature(mixState.deckACurve),
       deck_b_curve_json: normalizeCurveForSignature(mixState.deckBCurve),
+      vocal_curve_a_json: normalizeCurveForSignature(mixState.deckAVocalCurve),
+      vocal_curve_b_json: normalizeCurveForSignature(mixState.deckBVocalCurve),
       bass_swap: Boolean(mixState.bassSwap),
       bpm_sync: Boolean(mixState.bpmSync),
       notes: el.notesInput ? el.notesInput.value.trim() : "",
@@ -1804,13 +2179,49 @@
       && a.transition_preset === b.transition_preset
       && a.deck_a_curve_json === b.deck_a_curve_json
       && a.deck_b_curve_json === b.deck_b_curve_json
+      && a.vocal_curve_a_json === b.vocal_curve_a_json
+      && a.vocal_curve_b_json === b.vocal_curve_b_json
       && a.bass_swap === b.bass_swap
       && a.bpm_sync === b.bpm_sync
       && a.notes === b.notes
     );
   }
 
+  function syncDeleteSavedBtnState() {
+    if (!el.btnDeleteSaved) return;
+    const saved = mixState.savedTransitionForDeckA;
+    const deckA = mixState.decks.A;
+    const hasMatch = Boolean(
+      saved
+      && saved.transition_id
+      && deckA.track
+      && Number(saved.from_track_id) === Number(deckA.track.track_id)
+    );
+    el.btnDeleteSaved.classList.toggle("hidden", !hasMatch);
+  }
+
+  async function refreshSavedTransitionForDeckA(trackId) {
+    if (!trackId) {
+      mixState.savedTransitionForDeckA = null;
+      syncDeleteSavedBtnState();
+      return;
+    }
+    try {
+      const res = await fetch(`/api/mix/transitions/by-track/${trackId}`, { cache: "no-store" });
+      if (!res.ok) return;
+      const data = await res.json();
+      const deckA = mixState.decks.A;
+      if (!deckA.track || Number(deckA.track.track_id) !== Number(trackId)) return;
+      mixState.savedTransitionForDeckA = data && data.found && data.transition ? data.transition : null;
+      syncDeleteSavedBtnState();
+    } catch (_) {
+      mixState.savedTransitionForDeckA = null;
+      syncDeleteSavedBtnState();
+    }
+  }
+
   function syncSaveButtonState() {
+    syncDeleteSavedBtnState();
     if (!el.btnSave) return;
     if (mixState.savingTransition) {
       el.btnSave.disabled = true;
@@ -1824,7 +2235,7 @@
         window.clearTimeout(mixState.saveBtnTimer);
         mixState.saveBtnTimer = null;
       }
-      el.btnSave.textContent = "Guardar Transición";
+      el.btnSave.textContent = "Guardar transición";
     }
   }
 
@@ -1839,7 +2250,7 @@
     mixState.saveBtnTimer = window.setTimeout(() => {
       mixState.saveBtnTimer = null;
       if (el.btnSave && !mixState.savingTransition) {
-        el.btnSave.textContent = "Guardar Transición";
+        el.btnSave.textContent = "Guardar transición";
       }
     }, 2200);
   }
@@ -1859,17 +2270,29 @@
       return;
     }
 
+    const volAJson = JSON.stringify(cloneCurvePoints(mixState.deckACurve));
+    const volBJson = JSON.stringify(cloneCurvePoints(mixState.deckBCurve));
+    const vocAJson = JSON.stringify(cloneVocalCurvePoints(mixState.deckAVocalCurve));
+    const vocBJson = JSON.stringify(cloneVocalCurvePoints(mixState.deckBVocalCurve));
+
     const payload = {
       from_track_id: deckA.track.track_id,
       to_track_id: deckB.track.track_id,
       out_point_sec: mixState.outPointSec,
       in_point_sec: mixState.inPointSec,
+      out_sec: mixState.outPointSec,
+      in_sec: mixState.inPointSec,
       crossfade_sec: mixState.crossfadeSec,
       curve_type: mixState.curveType,
       overlap_bars: mixState.overlapBars,
+      bars: mixState.overlapBars,
       transition_preset: mixState.transitionPreset,
-      deck_a_curve_json: JSON.stringify(cloneCurvePoints(mixState.deckACurve)),
-      deck_b_curve_json: JSON.stringify(cloneCurvePoints(mixState.deckBCurve)),
+      deck_a_curve_json: volAJson,
+      deck_b_curve_json: volBJson,
+      volume_curve_a_json: volAJson,
+      volume_curve_b_json: volBJson,
+      vocal_curve_a_json: vocAJson,
+      vocal_curve_b_json: vocBJson,
       bass_swap: mixState.bassSwap,
       bpm_sync: mixState.bpmSync,
       compatibility_score: mixState.currentCompatibility ? Number(mixState.currentCompatibility.score) : null,
@@ -1898,6 +2321,8 @@
       }
       const created = await res.json();
       mixState.lastSavedSnapshot = currentSnap;
+      mixState.savedTransitionForDeckA = created;
+      syncDeleteSavedBtnState();
       if (created && created.duplicate === true) {
         const alreadyListed = mixState.transitions.some((t) => Number(t.id) === Number(created.id));
         if (!alreadyListed) {
@@ -1912,7 +2337,7 @@
       } else {
         setBottomTab("transitions");
       }
-      setStatus(`Transición guardada: ${deckA.track.title} → ${deckB.track.title}`);
+      setStatus(`Transición guardada para Auto-DJ: ${deckA.track.title} → ${deckB.track.title}`);
     } catch (_) {
       setStatus("Error de red al guardar la transición.");
     } finally {
@@ -1920,17 +2345,31 @@
       if (el.btnSave) {
         el.btnSave.disabled = false;
         if (el.btnSave.textContent === "Guardando...") {
-          el.btnSave.textContent = "Guardar Transición";
+          el.btnSave.textContent = "Guardar transición";
         }
       }
     }
   }
 
-  async function deleteSavedTransition(transitionId) {
+  async function deleteSavedTransition(transitionId, scope = "auto") {
     try {
-      const res = await fetch(`/api/mix/transitions/${transitionId}`, { method: "DELETE" });
+      const qs = scope && scope !== "auto" ? `?scope=${encodeURIComponent(scope)}` : "";
+      const res = await fetch(`/api/mix/transitions/${transitionId}${qs}`, { method: "DELETE" });
       if (res.ok) {
-        mixState.transitions = mixState.transitions.filter((t) => t.id !== transitionId);
+        if (scope !== "saved") {
+          mixState.transitions = mixState.transitions.filter(
+            (t) => Number(t.id) !== Number(transitionId) && Number(t.transition_id) !== Number(transitionId)
+          );
+        }
+        if (
+          mixState.savedTransitionForDeckA
+          && (
+            Number(mixState.savedTransitionForDeckA.transition_id) === Number(transitionId)
+            || Number(mixState.savedTransitionForDeckA.id) === Number(transitionId)
+          )
+        ) {
+          mixState.savedTransitionForDeckA = null;
+        }
         mixState.lastSavedSnapshot = null;
         syncSaveButtonState();
         renderTransitionsList();
@@ -2266,6 +2705,25 @@
         const key = btn.getAttribute("data-preset");
         if (key) applyTransitionPreset(key);
       });
+    });
+  }
+
+  if (el.layerVolume) el.layerVolume.addEventListener("click", () => setActiveVisualLayer("volume"));
+  if (el.layerVocal) el.layerVocal.addEventListener("click", () => setActiveVisualLayer("vocal"));
+  if (el.btnRemovePoint) {
+    el.btnRemovePoint.addEventListener("click", () => {
+      if (mixState.visualEditor && typeof mixState.visualEditor.removeSelectedNode === "function") {
+        mixState.visualEditor.removeSelectedNode();
+      }
+    });
+  }
+  if (el.btnDeleteSaved) {
+    el.btnDeleteSaved.addEventListener("click", async () => {
+      const saved = mixState.savedTransitionForDeckA;
+      const savedId = saved ? saved.transition_id : null;
+      const targetId = savedId || (saved ? saved.id : null);
+      if (!targetId) return;
+      await deleteSavedTransition(targetId, savedId ? "saved" : "auto");
     });
   }
 

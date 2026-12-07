@@ -112,8 +112,30 @@
     // Dual-Deck permanente
     activeDeckId: "A",
     decks: {
-      A: { id: "A", audio: deckAAudio, track: null, sourceNode: null, gainNode: null, fadeFactor: 1.0 },
-      B: { id: "B", audio: deckBAudio, track: null, sourceNode: null, gainNode: null, fadeFactor: 0.0 },
+      A: {
+        id: "A",
+        audio: deckAAudio,
+        track: null,
+        sourceNode: null,
+        bassFilterNode: null,
+        vocalProc: null,
+        gainNode: null,
+        fadeFactor: 1.0,
+        bassOffsetDb: 0.0,
+        vocalFactor: 1.0,
+      },
+      B: {
+        id: "B",
+        audio: deckBAudio,
+        track: null,
+        sourceNode: null,
+        bassFilterNode: null,
+        vocalProc: null,
+        gainNode: null,
+        fadeFactor: 0.0,
+        bassOffsetDb: 0.0,
+        vocalFactor: 1.0,
+      },
     },
     incomingRecommendation: null,
     preloadRequestSeq: 0,
@@ -238,6 +260,11 @@
     batchGenreChips: document.getElementById("batch-genre-chips"),
     inputNewGenre: document.getElementById("input-new-genre"),
     btnCreateGenre: document.getElementById("btn-create-genre"),
+    genreCreateConfirm: document.getElementById("genre-create-confirm"),
+    genreCreateConfirmMsg: document.getElementById("genre-create-confirm-msg"),
+    btnConfirmGenreLiteral: document.getElementById("btn-confirm-genre-literal"),
+    btnConfirmGenreSuggested: document.getElementById("btn-confirm-genre-suggested"),
+    btnCancelGenreConfirm: document.getElementById("btn-cancel-genre-confirm"),
     btnBatchAddGenres: document.getElementById("btn-batch-add-genres"),
     btnBatchRemoveGenres: document.getElementById("btn-batch-remove-genres"),
     btnBatchClearSel: document.getElementById("btn-batch-clear-sel"),
@@ -916,6 +943,68 @@
     }
   }
 
+  function createMainDeckVocalProcessor(ctx) {
+    const input = ctx.createGain();
+    input.gain.value = 1.0;
+    input.channelCount = 2;
+    input.channelCountMode = "explicit";
+    input.channelInterpretation = "speakers";
+
+    const splitter = ctx.createChannelSplitter(2);
+    const lToMid = ctx.createGain();
+    lToMid.gain.value = 0.5;
+    const rToMid = ctx.createGain();
+    rToMid.gain.value = 0.5;
+    const midSum = ctx.createGain();
+    midSum.gain.value = 1.0;
+
+    const lToSide = ctx.createGain();
+    lToSide.gain.value = 0.5;
+    const rToSide = ctx.createGain();
+    rToSide.gain.value = -0.5;
+    const sideSum = ctx.createGain();
+    sideSum.gain.value = 1.0;
+
+    const vocalMidLow = ctx.createBiquadFilter();
+    vocalMidLow.type = "peaking";
+    vocalMidLow.frequency.value = 750;
+    vocalMidLow.Q.value = 1.0;
+    vocalMidLow.gain.value = 0.0;
+
+    const vocalMidHigh = ctx.createBiquadFilter();
+    vocalMidHigh.type = "peaking";
+    vocalMidHigh.frequency.value = 2100;
+    vocalMidHigh.Q.value = 1.1;
+    vocalMidHigh.gain.value = 0.0;
+
+    const sideInvert = ctx.createGain();
+    sideInvert.gain.value = -1.0;
+
+    const merger = ctx.createChannelMerger(2);
+
+    input.connect(splitter);
+    splitter.connect(lToMid, 0);
+    splitter.connect(rToMid, 1);
+    lToMid.connect(midSum);
+    rToMid.connect(midSum);
+
+    splitter.connect(lToSide, 0);
+    splitter.connect(rToSide, 1);
+    lToSide.connect(sideSum);
+    rToSide.connect(sideSum);
+
+    midSum.connect(vocalMidLow);
+    vocalMidLow.connect(vocalMidHigh);
+
+    vocalMidHigh.connect(merger, 0, 0);
+    sideSum.connect(merger, 0, 0);
+    vocalMidHigh.connect(merger, 0, 1);
+    sideSum.connect(sideInvert);
+    sideInvert.connect(merger, 0, 1);
+
+    return { input, output: merger, vocalMidLow, vocalMidHigh };
+  }
+
   function ensureWebAudioGraph() {
     if (state.audioCtx) return;
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -933,10 +1022,21 @@
       if (!deck.sourceNode) {
         deck.sourceNode = state.audioCtx.createMediaElementSource(deck.audio);
       }
+      if (!deck.bassFilterNode) {
+        deck.bassFilterNode = state.audioCtx.createBiquadFilter();
+        deck.bassFilterNode.type = "lowshelf";
+        deck.bassFilterNode.frequency.value = 220;
+        deck.bassFilterNode.gain.value = 0.0;
+      }
+      if (!deck.vocalProc) {
+        deck.vocalProc = createMainDeckVocalProcessor(state.audioCtx);
+      }
       if (!deck.gainNode) {
         deck.gainNode = state.audioCtx.createGain();
       }
-      deck.sourceNode.connect(deck.gainNode);
+      deck.sourceNode.connect(deck.bassFilterNode);
+      deck.bassFilterNode.connect(deck.vocalProc.input);
+      deck.vocalProc.output.connect(deck.gainNode);
       deck.gainNode.connect(state.mixBusNode);
     }
 
@@ -1004,10 +1104,23 @@
           }
         }
         const combinedDeckGain = clamp(linearTrackGain * clamp(deck.fadeFactor, 0, 1), 0, 2.5);
+        const bassDb = clamp(Number(deck.bassOffsetDb || 0), -30, 12);
+        const vocalVal = Number(deck.vocalFactor);
+        const vocalDb = (clamp(Number.isFinite(vocalVal) ? vocalVal : 1.0, 0.0, 1.0) - 1.0) * 26.0;
         if (immediate) {
           deck.gainNode.gain.setValueAtTime(combinedDeckGain, now);
+          if (deck.bassFilterNode) deck.bassFilterNode.gain.setValueAtTime(bassDb, now);
+          if (deck.vocalProc) {
+            deck.vocalProc.vocalMidLow.gain.setValueAtTime(vocalDb, now);
+            deck.vocalProc.vocalMidHigh.gain.setValueAtTime(vocalDb, now);
+          }
         } else {
           deck.gainNode.gain.setTargetAtTime(combinedDeckGain, now, 0.015);
+          if (deck.bassFilterNode) deck.bassFilterNode.gain.setTargetAtTime(bassDb, now, 0.02);
+          if (deck.vocalProc) {
+            deck.vocalProc.vocalMidLow.gain.setTargetAtTime(vocalDb, now, 0.02);
+            deck.vocalProc.vocalMidHigh.gain.setTargetAtTime(vocalDb, now, 0.02);
+          }
         }
         deck.audio.volume = 1.0;
       }
@@ -1711,10 +1824,65 @@
     } catch (_) {}
     inactive.track = track;
     inactive.fadeFactor = 0.0;
+    inactive.bassOffsetDb = 0.0;
+    inactive.vocalFactor = 1.0;
     inactive.audio.preload = "auto";
     inactive.audio.src = track.audio.stream_url;
     inactive.audio.load();
     applyDeckGains(true);
+  }
+
+  function evaluateTransitionCurve(curve, t) {
+    const api = window.DjutaVisualTransitionEditor;
+    if (api && typeof api.evaluateCurveGain === "function") {
+      return api.evaluateCurveGain(curve, t);
+    }
+    if (!Array.isArray(curve) || curve.length < 2) {
+      return 1.0;
+    }
+    const x = clamp(Number(t) || 0, 0, 1);
+    const pts = curve
+      .map((pt) => [clamp(Number(pt[0]) || 0, 0, 1), clamp(Number(pt[1]) || 0, 0, 1)])
+      .sort((a, b) => a[0] - b[0]);
+    if (x <= pts[0][0]) return pts[0][1];
+    for (let i = 1; i < pts.length; i++) {
+      if (x <= pts[i][0]) {
+        const span = Math.max(1e-6, pts[i][0] - pts[i - 1][0]);
+        const frac = (x - pts[i - 1][0]) / span;
+        return pts[i - 1][1] + (pts[i][1] - pts[i - 1][1]) * frac;
+      }
+    }
+    return pts[pts.length - 1][1];
+  }
+
+  function resolveSavedTransitionDurationSec(savedTr, currentTrack) {
+    if (!savedTr) return Math.max(0.5, Number(state.crossfadeSec || 8));
+    const explicitCf = Number(savedTr.crossfade_sec);
+    if (Number.isFinite(explicitCf) && explicitCf > 0.4) {
+      return clamp(explicitCf, 0.5, 60);
+    }
+    const bars = Number(savedTr.bars !== undefined && savedTr.bars !== null ? savedTr.bars : savedTr.overlap_bars);
+    const bpm = currentTrack && currentTrack.audio_features ? Number(currentTrack.audio_features.bpm) : 0;
+    if (Number.isFinite(bars) && bars > 0) {
+      if (window.DjutaVisualTransitionEditor && typeof window.DjutaVisualTransitionEditor.barsToSeconds === "function") {
+        return window.DjutaVisualTransitionEditor.barsToSeconds(bpm, bars);
+      }
+      if (Number.isFinite(bpm) && bpm > 0) {
+        return clamp((60.0 / bpm) * 4.0 * bars, 0.5, 60);
+      }
+    }
+    return Math.max(0.5, Number(state.crossfadeSec || 8));
+  }
+
+  function parseSavedCurve(tr, arrField, jsonField, fallbackCurve) {
+    if (Array.isArray(tr[arrField]) && tr[arrField].length >= 2) return tr[arrField];
+    if (tr[jsonField]) {
+      try {
+        const parsed = JSON.parse(tr[jsonField]);
+        if (Array.isArray(parsed) && parsed.length >= 2) return parsed;
+      } catch (_) {}
+    }
+    return fallbackCurve;
   }
 
   async function fetchAndPreloadNextTrack(currentTrack) {
@@ -1744,12 +1912,40 @@
     const runPromise = (async () => {
       let rec = null;
       const mode = state.listeningModeOverride || "autodj";
+
+      if (mode === "autodj") {
+        try {
+          const savedRes = await fetch(`/api/mix/transitions/by-track/${currentTrack.track_id}`, { cache: "no-store" });
+          if (savedRes.ok) {
+            const savedPayload = await savedRes.json();
+            const tr = savedPayload && savedPayload.found ? savedPayload.transition : null;
+            if (
+              tr
+              && tr.to_track
+              && Number(tr.to_track.track_id) !== Number(currentTrack.track_id)
+              && resolveTrackStreamUrl(tr.to_track)
+            ) {
+              const outSec = Number(tr.out_sec ?? tr.out_point_sec ?? 0);
+              const inSec = Number(tr.in_sec ?? tr.in_point_sec ?? 0);
+              rec = {
+                track: tr.to_track,
+                score: Number(tr.compatibility_score || 99.0),
+                compatibility_label: "Transición guardada",
+                reason: `Auto-DJ guardado (${outSec.toFixed(1)}s → In ${inSec.toFixed(1)}s)`,
+                recommended_crossfade_s: resolveSavedTransitionDurationSec(tr, currentTrack),
+                savedTransition: tr,
+              };
+            }
+          }
+        } catch (_) {}
+      }
+
       const hasExplicitQueueNext =
         (state.queueOverriddenByEntity || mode === "normal") &&
         state.queueIndex >= 0 &&
         state.queueIndex + 1 < state.playQueue.length;
 
-      if (hasExplicitQueueNext) {
+      if (!rec && hasExplicitQueueNext) {
         const queuedNext = state.playQueue[state.queueIndex + 1];
         if (queuedNext && Number(queuedNext.track_id) !== Number(currentTrack.track_id)) {
           rec = {
@@ -1846,15 +2042,20 @@
         toDeck.audio.currentTime = 0;
       } catch (_) {}
       toDeck.fadeFactor = 0.0;
+      toDeck.bassOffsetDb = 0.0;
+      toDeck.vocalFactor = 1.0;
     }
     if (fromDeck) {
       fromDeck.fadeFactor = 1.0;
+      fromDeck.bassOffsetDb = 0.0;
+      fromDeck.vocalFactor = 1.0;
     }
 
     state.crossfade.active = false;
     state.crossfade.fromDeckId = null;
     state.crossfade.toDeckId = null;
     state.crossfade.manualSkip = false;
+    state.crossfade.savedTransition = null;
     applyDeckGains(true);
   }
 
@@ -1887,12 +2088,17 @@
         fromDeck.audio.pause();
       } catch (_) {}
       fromDeck.fadeFactor = 0.0;
+      fromDeck.bassOffsetDb = 0.0;
+      fromDeck.vocalFactor = 1.0;
       fromDeck.track = null;
       fromDeck.audio.removeAttribute("src");
     }
 
     toDeck.fadeFactor = 1.0;
+    toDeck.bassOffsetDb = 0.0;
+    toDeck.vocalFactor = 1.0;
     state.activeDeckId = toDeck.id;
+    state.crossfade.savedTransition = null;
     applyDeckGains(true);
 
     // Corrección obligatoria: limpiar A CONTINUACIÓN al instante en cuanto el deck entrante pasa a activo
@@ -1935,7 +2141,12 @@
     fetchAndPreloadNextTrack(promotedTrack);
   }
 
-  async function startCrossfade(durationSec, reasonEnd = "trackdone", manualSkip = false) {
+  async function startCrossfade(
+    durationSec,
+    reasonEnd = "trackdone",
+    manualSkip = false,
+    savedTransition = null
+  ) {
     if (state.crossfade.active) return true;
     const fromDeck = getActiveDeck();
     const toDeck = getInactiveDeck();
@@ -1943,6 +2154,11 @@
 
     const safeDur = Math.max(0.25, Number(durationSec) || 1.5);
     ensureAudioContext();
+
+    const rawInSec = savedTransition
+      ? Number(savedTransition.in_sec ?? savedTransition.in_point_sec ?? 0)
+      : 0;
+    const inSec = Number.isFinite(rawInSec) && rawInSec > 0 ? rawInSec : 0;
 
     state.crossfade = {
       active: true,
@@ -1952,15 +2168,26 @@
       startPerfMs: performance.now(),
       reasonEnd,
       manualSkip: Boolean(manualSkip),
+      savedTransition: savedTransition || null,
       rafId: null,
     };
 
+    if (inSec > 0 && toDeck.audio.readyState < 1) {
+      await waitForAudioCanPlay(toDeck.audio, 2500);
+      if (!state.crossfade.active) return false;
+      state.crossfade.startPerfMs = performance.now();
+    }
+
     try {
-      toDeck.audio.currentTime = 0;
+      toDeck.audio.currentTime = inSec;
     } catch (_) {}
     toDeck.audio.preload = "auto";
     toDeck.fadeFactor = 0.0;
     fromDeck.fadeFactor = 1.0;
+    toDeck.bassOffsetDb = savedTransition && savedTransition.bass_swap ? -18.0 : 0.0;
+    fromDeck.bassOffsetDb = 0.0;
+    toDeck.vocalFactor = 1.0;
+    fromDeck.vocalFactor = 1.0;
     applyDeckGains(true);
 
     const started = await playAudioWithRetry(toDeck.audio);
@@ -1969,14 +2196,48 @@
       return false;
     }
 
+    const volCurveA = savedTransition
+      ? parseSavedCurve(savedTransition, "volume_curve_a", "volume_curve_a_json", [[0, 1], [0.5, 0.7], [1, 0]])
+      : null;
+    const volCurveB = savedTransition
+      ? parseSavedCurve(savedTransition, "volume_curve_b", "volume_curve_b_json", [[0, 0], [0.5, 0.7], [1, 1]])
+      : null;
+    const vocCurveA = savedTransition
+      ? parseSavedCurve(savedTransition, "vocal_curve_a", "vocal_curve_a_json", [[0, 1], [0.5, 1], [1, 1]])
+      : null;
+    const vocCurveB = savedTransition
+      ? parseSavedCurve(savedTransition, "vocal_curve_b", "vocal_curve_b_json", [[0, 1], [0.5, 1], [1, 1]])
+      : null;
+    const useBassSwap = Boolean(savedTransition && savedTransition.bass_swap);
+
     const tick = (now) => {
       if (!state.crossfade.active) return;
       const elapsedSec = (now - state.crossfade.startPerfMs) / 1000.0;
       const progress = clamp(elapsedSec / state.crossfade.durationSec, 0, 1);
-      const angle = progress * (Math.PI * 0.5);
 
-      fromDeck.fadeFactor = Math.cos(angle);
-      toDeck.fadeFactor = Math.sin(angle);
+      if (savedTransition && volCurveA && volCurveB) {
+        fromDeck.fadeFactor = evaluateTransitionCurve(volCurveA, progress);
+        toDeck.fadeFactor = evaluateTransitionCurve(volCurveB, progress);
+        fromDeck.vocalFactor = evaluateTransitionCurve(vocCurveA, progress);
+        toDeck.vocalFactor = evaluateTransitionCurve(vocCurveB, progress);
+        if (useBassSwap) {
+          const cutOut = clamp((progress - 0.15) / 0.55, 0, 1);
+          const liftIn = clamp((progress - 0.30) / 0.55, 0, 1);
+          fromDeck.bassOffsetDb = -18.0 * cutOut;
+          toDeck.bassOffsetDb = -18.0 * (1.0 - liftIn);
+        } else {
+          fromDeck.bassOffsetDb = 0.0;
+          toDeck.bassOffsetDb = 0.0;
+        }
+      } else {
+        const angle = progress * (Math.PI * 0.5);
+        fromDeck.fadeFactor = Math.cos(angle);
+        toDeck.fadeFactor = Math.sin(angle);
+        fromDeck.vocalFactor = 1.0;
+        toDeck.vocalFactor = 1.0;
+        fromDeck.bassOffsetDb = 0.0;
+        toDeck.bassOffsetDb = 0.0;
+      }
       applyDeckGains(false);
 
       if (fromDeck.track && toDeck.track) {
@@ -2000,6 +2261,55 @@
     const activeAudio = getActiveDeck().audio;
     const duration = activeAudio.duration;
     const currentTime = activeAudio.currentTime || 0;
+    const mode = state.listeningModeOverride || "autodj";
+    const rec = state.incomingRecommendation;
+    const nextTrack = rec && rec.forTrackId === current.track_id ? rec.track : null;
+    const savedTr = mode === "autodj" && rec && rec.forTrackId === current.track_id && rec.savedTransition
+      ? rec.savedTransition
+      : null;
+
+    if (savedTr && Number.isFinite(duration) && duration > 0) {
+      const cfSec = Math.min(resolveSavedTransitionDurationSec(savedTr, current), Math.max(0.5, duration - 0.5));
+      const outSec = clamp(Number(savedTr.out_sec ?? savedTr.out_point_sec ?? 0), 0, Math.max(0, duration - 0.5));
+      const markerPct = clamp(((duration - outSec) / duration) * 100, 1, 95);
+      el.crossfadeMarker.style.right = `${markerPct}%`;
+
+      if (state.crossfade.active) {
+        if (!state.crossfade.manualSkip && currentTime < outSec - 0.8) {
+          cancelActiveCrossfade();
+        } else {
+          renderIncomingCard(rec, Math.max(0, duration - currentTime));
+          return;
+        }
+      }
+
+      if (nextTrack && duration > 2.0) {
+        if (!activeAudio.paused && currentTime >= outSec - 0.08 && currentTime < duration - 0.05) {
+          renderIncomingCard(rec, Math.max(0, duration - currentTime));
+          startCrossfade(cfSec, "trackdone", false, savedTr);
+          return;
+        }
+        const previewLead = Math.max(10.0, cfSec);
+        if (currentTime >= Math.max(0, outSec - previewLead) && currentTime < outSec) {
+          if (state.paletteAnimFrameId) {
+            window.cancelAnimationFrame(state.paletteAnimFrameId);
+            state.paletteAnimFrameId = null;
+          }
+          const untilOut = outSec - currentTime;
+          const blendT = smoothstep((previewLead - untilOut) / Math.max(1.0, previewLead));
+          renderIncomingCard(rec, untilOut);
+          applyBackgroundPalette(current.palette, nextTrack.palette, blendT);
+          return;
+        }
+      }
+
+      hideIncomingCard();
+      if (!state.paletteAnimFrameId) {
+        applyBackgroundPalette(current.palette, current.palette, 0);
+      }
+      return;
+    }
+
     const effectiveCf = getEffectiveCrossfadeForDuration(duration);
     const cardWindowSec = Math.max(10.0, effectiveCf);
 
@@ -2024,16 +2334,12 @@
       if (!state.crossfade.manualSkip && remaining > state.crossfade.durationSec + 0.6) {
         cancelActiveCrossfade();
       } else {
-        const rec = state.incomingRecommendation;
         if (rec) {
           renderIncomingCard(rec, Math.max(0, remaining));
         }
         return;
       }
     }
-
-    const rec = state.incomingRecommendation;
-    const nextTrack = rec && rec.forTrackId === current.track_id ? rec.track : null;
 
     if (nextTrack && duration > 4.0) {
       if (effectiveCf > 0 && remaining <= effectiveCf && remaining > 0.08 && !activeAudio.paused) {
@@ -4826,30 +5132,101 @@
     el.btnSelectMissingLanguage.addEventListener("click", () => selectPendingLocalTracks("missing_language"));
   }
   if (el.btnCreateGenre && el.inputNewGenre) {
-    const handleCreateGenre = async () => {
-      const name = el.inputNewGenre.value.trim();
-      if (!name) return;
+    let pendingGenreCreate = null;
+
+    const hideGenreConfirm = () => {
+      pendingGenreCreate = null;
+      if (el.genreCreateConfirm) el.genreCreateConfirm.classList.add("hidden");
+      if (el.genreCreateConfirmMsg) el.genreCreateConfirmMsg.textContent = "";
+    };
+
+    const showGenreConfirm = (data) => {
+      pendingGenreCreate = {
+        requestedName: String(data.requested_name || el.inputNewGenre.value.trim()),
+        suggestedGenreId: data.suggested_genre_id ? Number(data.suggested_genre_id) : null,
+        suggestedGenreName: String(data.suggested_genre_name || data.genre_name || ""),
+        warning: String(data.warning || ""),
+      };
+      if (!el.genreCreateConfirm || !el.genreCreateConfirmMsg) {
+        if (window.confirm(pendingGenreCreate.warning || `¿Crear "${pendingGenreCreate.requestedName}" de todas formas?`)) {
+          handleCreateGenre(true);
+        } else {
+          hideGenreConfirm();
+        }
+        return;
+      }
+      el.genreCreateConfirmMsg.textContent = pendingGenreCreate.warning;
+      if (el.btnConfirmGenreLiteral) {
+        el.btnConfirmGenreLiteral.textContent = `Crear "${pendingGenreCreate.requestedName}"`;
+      }
+      if (el.btnConfirmGenreSuggested) {
+        if (pendingGenreCreate.suggestedGenreId) {
+          el.btnConfirmGenreSuggested.classList.remove("hidden");
+          el.btnConfirmGenreSuggested.textContent = `Usar "${pendingGenreCreate.suggestedGenreName}"`;
+        } else {
+          el.btnConfirmGenreSuggested.classList.add("hidden");
+        }
+      }
+      el.genreCreateConfirm.classList.remove("hidden");
+    };
+
+    const handleCreateGenre = async (forceLiteral = false) => {
+      const rawName = forceLiteral && pendingGenreCreate
+        ? pendingGenreCreate.requestedName
+        : el.inputNewGenre.value.trim();
+      if (!rawName) return;
       try {
         const res = await fetch("/api/genres", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name }),
+          body: JSON.stringify({ name: rawName, force_literal: Boolean(forceLiteral) }),
         });
-        if (res.ok) {
-          const created = await res.json();
-          el.inputNewGenre.value = "";
-          state.batchSelectedGenreIds.add(created.genre_id);
-          await loadGenres();
+        if (!res.ok) return;
+        const result = await res.json();
+        if (result && result.needs_confirmation && !forceLiteral) {
+          showGenreConfirm(result);
+          return;
         }
+        hideGenreConfirm();
+        el.inputNewGenre.value = "";
+        if (result && result.genre_id) {
+          state.batchSelectedGenreIds.add(Number(result.genre_id));
+        }
+        await loadGenres();
       } catch (_) {}
     };
-    el.btnCreateGenre.addEventListener("click", handleCreateGenre);
+
+    el.btnCreateGenre.addEventListener("click", () => handleCreateGenre(false));
     el.inputNewGenre.addEventListener("keydown", (evt) => {
       if (evt.key === "Enter") {
         evt.preventDefault();
-        handleCreateGenre();
+        handleCreateGenre(false);
+      } else if (evt.key === "Escape") {
+        hideGenreConfirm();
       }
     });
+    el.inputNewGenre.addEventListener("input", () => {
+      if (pendingGenreCreate) hideGenreConfirm();
+    });
+    if (el.btnConfirmGenreLiteral) {
+      el.btnConfirmGenreLiteral.addEventListener("click", () => handleCreateGenre(true));
+    }
+    if (el.btnConfirmGenreSuggested) {
+      el.btnConfirmGenreSuggested.addEventListener("click", () => {
+        if (pendingGenreCreate && pendingGenreCreate.suggestedGenreId) {
+          state.batchSelectedGenreIds.add(Number(pendingGenreCreate.suggestedGenreId));
+          el.inputNewGenre.value = "";
+          hideGenreConfirm();
+          renderBatchGenreBar();
+        }
+      });
+    }
+    if (el.btnCancelGenreConfirm) {
+      el.btnCancelGenreConfirm.addEventListener("click", hideGenreConfirm);
+    }
+    if (el.btnBatchClearSel) {
+      el.btnBatchClearSel.addEventListener("click", hideGenreConfirm);
+    }
   }
   if (el.btnBatchAddGenres) {
     el.btnBatchAddGenres.addEventListener("click", () => applyBatchGenres("add"));

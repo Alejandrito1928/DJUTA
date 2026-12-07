@@ -334,7 +334,7 @@ def compute_wrapped_stats(
     year: str | None = "all",
     scope: str | None = "all",
 ) -> dict[str, Any]:
-    """Calcula métricas completas de DJUTA Wrapped (historial Spotify + local) con filtros year y scope."""
+    """Calcula métricas completas de DJUTA Wrapped (historial importado + biblioteca local) con filtros year y scope."""
     year_norm, scope_norm = normalize_wrapped_filters(year, scope)
 
     prev_factory = con.row_factory

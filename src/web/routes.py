@@ -132,6 +132,7 @@ class GenreCreateRequest(BaseModel):
     """Crea o devuelve un género personalizado."""
 
     name: str = Field(..., min_length=1, max_length=60)
+    force_literal: bool = False
 
 
 class BatchTrackGenresRequest(BaseModel):
@@ -241,12 +242,19 @@ class MixTransitionCreate(BaseModel):
     to_track_id: int = Field(..., gt=0)
     out_point_sec: float = Field(default=0.0, ge=0.0)
     in_point_sec: float = Field(default=0.0, ge=0.0)
-    crossfade_sec: float = Field(default=8.0, ge=0.0, le=60.0)
+    out_sec: float | None = Field(default=None, ge=0.0)
+    in_sec: float | None = Field(default=None, ge=0.0)
+    crossfade_sec: float | None = Field(default=None, ge=0.0, le=60.0)
     curve_type: Literal["equal_power", "linear", "fast_cut"] = "equal_power"
     overlap_bars: Literal[0, 2, 4, 8] = 4
+    bars: Literal[0, 2, 4, 8] | None = None
     transition_preset: Literal["late_vocal_cut", "equal_power", "drop_swap", "smooth_in", "custom"] = "equal_power"
     deck_a_curve_json: str | list[list[float]] | None = None
     deck_b_curve_json: str | list[list[float]] | None = None
+    volume_curve_a_json: str | list[list[float]] | None = None
+    volume_curve_b_json: str | list[list[float]] | None = None
+    vocal_curve_a_json: str | list[list[float]] | None = None
+    vocal_curve_b_json: str | list[list[float]] | None = None
     bass_swap: bool = False
     bpm_sync: bool = False
     compatibility_score: float | None = Field(default=None, ge=0.0, le=100.0)
@@ -601,7 +609,7 @@ def api_create_genre(
     cfg = _get_config(request)
     try:
         with open_db(cfg.db_path) as con:
-            res = repository.create_genre(con, body.name)
+            res = repository.create_genre(con, body.name, force_literal=body.force_literal)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return JSONResponse(content=res, status_code=201 if res["created"] else 200)
@@ -1397,18 +1405,48 @@ def api_create_mix_transition(
     return JSONResponse(content=created, status_code=status_code)
 
 
+@router.get("/mix/transitions/by-track/{track_id}")
+def api_get_mix_transition_by_track(
+    track_id: int,
+    request: Request,
+    prefer_tier: Literal["flac_archive", "opus_daily"] = Query(default="flac_archive"),
+) -> dict[str, Any]:
+    """Devuelve la transición guardada para from_track_id si existe."""
+    cfg = _get_config(request)
+    with open_db(cfg.db_path) as con:
+        active_eq = get_active_eq_profile(con)
+        saved = repository.get_saved_transition_by_track(
+            con,
+            track_id,
+            active_eq=active_eq,
+            prefer_tier=prefer_tier,
+        )
+    if saved is None:
+        return {
+            "found": False,
+            "from_track_id": track_id,
+            "transition": None,
+        }
+    return {
+        "found": True,
+        "transition": saved,
+        **saved,
+    }
+
+
 @router.delete("/mix/transitions/{transition_id}")
 def api_delete_mix_transition(
     transition_id: int,
     request: Request,
+    scope: Literal["auto", "saved", "mix"] = Query(default="auto"),
 ) -> dict[str, Any]:
     """Elimina una transición guardada por ID."""
     cfg = _get_config(request)
     with open_db(cfg.db_path) as con:
-        deleted = repository.delete_mix_transition(con, transition_id)
+        deleted = repository.delete_mix_transition(con, transition_id, scope=scope)
     if not deleted:
         raise HTTPException(status_code=404, detail="Transición no encontrada.")
-    return {"status": "deleted", "id": transition_id}
+    return {"status": "deleted", "id": transition_id, "transition_id": transition_id, "scope": scope}
 
 
 def _resolve_mix_exports_dir(cfg: DjutaConfig) -> Path:

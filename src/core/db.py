@@ -31,6 +31,7 @@ AUDITED_COUNT_TABLES: tuple[str, ...] = (
     "tags",
     "wrapped_exclusion_rules",
     "mix_transitions",
+    "saved_transitions",
     "track_waveforms",
     "mix_sets",
     "mix_set_items",
@@ -136,6 +137,8 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
                                         CHECK (transition_preset IN ('late_vocal_cut', 'equal_power', 'drop_swap', 'smooth_in', 'custom')),
                 deck_a_curve_json       TEXT,
                 deck_b_curve_json       TEXT,
+                vocal_curve_a_json      TEXT,
+                vocal_curve_b_json      TEXT,
                 bass_swap               INTEGER NOT NULL DEFAULT 0 CHECK (bass_swap IN (0, 1)),
                 bpm_sync                INTEGER NOT NULL DEFAULT 0 CHECK (bpm_sync IN (0, 1)),
                 compatibility_score     REAL CHECK (compatibility_score IS NULL OR (compatibility_score >= 0.0 AND compatibility_score <= 100.0)),
@@ -183,6 +186,24 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
 
             CREATE INDEX IF NOT EXISTS idx_mix_set_items_set_pos
                 ON mix_set_items (set_id, position);
+
+            CREATE TABLE IF NOT EXISTS saved_transitions (
+                transition_id           INTEGER PRIMARY KEY,
+                from_track_id           INTEGER NOT NULL UNIQUE REFERENCES tracks(track_id) ON DELETE CASCADE,
+                to_track_id             INTEGER NOT NULL REFERENCES tracks(track_id) ON DELETE CASCADE,
+                out_sec                 REAL NOT NULL DEFAULT 0.0 CHECK (out_sec >= 0.0),
+                in_sec                  REAL NOT NULL DEFAULT 0.0 CHECK (in_sec >= 0.0),
+                bars                    INTEGER NOT NULL DEFAULT 4 CHECK (bars IN (0, 2, 4, 8)),
+                volume_curve_a_json     TEXT,
+                volume_curve_b_json     TEXT,
+                vocal_curve_a_json      TEXT,
+                vocal_curve_b_json      TEXT,
+                bass_swap               INTEGER NOT NULL DEFAULT 0 CHECK (bass_swap IN (0, 1)),
+                updated_at              TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            ) STRICT;
+
+            CREATE INDEX IF NOT EXISTS idx_saved_transitions_updated
+                ON saved_transitions (updated_at DESC, transition_id DESC);
             """
         )
 
@@ -213,6 +234,8 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
             ("transition_preset", "TEXT NOT NULL DEFAULT 'equal_power' CHECK (transition_preset IN ('late_vocal_cut', 'equal_power', 'drop_swap', 'smooth_in', 'custom'))"),
             ("deck_a_curve_json", "TEXT"),
             ("deck_b_curve_json", "TEXT"),
+            ("vocal_curve_a_json", "TEXT"),
+            ("vocal_curve_b_json", "TEXT"),
         ),
     }
 

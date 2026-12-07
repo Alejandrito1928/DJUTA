@@ -1553,6 +1553,30 @@ body.is-tab-hidden .river-layer,
   font-size: 0.78rem;
 }
 
+.batch-genre-confirm {
+  background: rgba(146, 64, 14, 0.28);
+  border: 1px solid rgba(251, 191, 36, 0.52);
+  border-radius: 9px;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.batch-genre-confirm-msg {
+  font-size: 0.74rem;
+  line-height: 1.35;
+  color: #FEF3C7;
+  margin: 0;
+}
+
+.batch-genre-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 .batch-action-btn {
   padding: 6px 10px;
   border-radius: 8px;
@@ -2022,7 +2046,7 @@ body.is-tab-hidden .river-layer,
 
 .wrapped-donuts-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -3572,11 +3596,35 @@ body.is-tab-hidden .river-layer,
 }
 
 .mix-bars-group,
-.mix-presets-group {
+.mix-presets-group,
+.mix-layer-group,
+.mix-node-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+
+.mix-chip-btn.is-vocal-active {
+  background: linear-gradient(180deg, #0E7490 0%, #155E75 100%);
+  border-color: #22D3EE;
+  color: #ECFEFF;
+}
+
+.mix-points-badge {
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #E2E8F0;
+}
+
+.mix-btn-remove-point:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
 }
 
 .mix-chip-btn {

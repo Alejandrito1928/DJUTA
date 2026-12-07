@@ -6,6 +6,9 @@
   const DEFAULT_BARS_FALLBACK_SEC = 8.0;
   const NODE_HIT_RADIUS_PX = 13;
   const NODE_DRAW_RADIUS_PX = 6.5;
+  const MIN_CURVE_POINTS = 3;
+  const MAX_CURVE_POINTS = 10;
+  const DEFAULT_VOCAL_CURVE = [[0.0, 1.0], [0.5, 1.0], [1.0, 1.0]];
 
   const DEFAULT_CURVE_PRESETS = {
     late_vocal_cut: {
@@ -42,16 +45,39 @@
     return Math.max(min, Math.min(max, val));
   }
 
-  function cloneCurve(curve) {
+  function cloneCurve(curve, fallback = null) {
+    const baseFallback = Array.isArray(fallback) && fallback.length >= MIN_CURVE_POINTS
+      ? fallback
+      : [[0.0, 1.0], [0.33, 0.87], [0.67, 0.5], [1.0, 0.0]];
+
     if (!Array.isArray(curve) || curve.length < 2) {
-      return [[0.0, 1.0], [0.33, 0.87], [0.67, 0.5], [1.0, 0.0]];
+      return baseFallback.map((pt) => [
+        Number(clamp(Number(pt[0]) || 0, 0, 1).toFixed(4)),
+        Number(clamp(Number(pt[1]) || 0, 0, 1).toFixed(4)),
+      ]);
     }
-    return curve
+
+    const pts = curve
       .map((pt) => [
         Number(clamp(Number(pt[0]) || 0, 0, 1).toFixed(4)),
         Number(clamp(Number(pt[1]) || 0, 0, 1).toFixed(4)),
       ])
       .sort((a, b) => a[0] - b[0]);
+
+    pts[0][0] = 0.0;
+    pts[pts.length - 1][0] = 1.0;
+
+    if (pts.length === 2) {
+      const midT = 0.5;
+      const midY = Number(((pts[0][1] + pts[1][1]) * 0.5).toFixed(4));
+      pts.splice(1, 0, [midT, midY]);
+    }
+
+    while (pts.length > MAX_CURVE_POINTS) {
+      pts.splice(Math.floor(pts.length / 2), 1);
+    }
+
+    return pts;
   }
 
   function barsToSeconds(bpm, bars) {
@@ -98,6 +124,18 @@
     return v0 + (v1 - v0) * frac;
   }
 
+  function sampleVocalAtSec(vocalBins, durationSec, sec) {
+    if (!Array.isArray(vocalBins) || vocalBins.length === 0 || durationSec <= 0) return 0.0;
+    if (sec < 0 || sec > durationSec) return 0.0;
+    const exactIdx = (sec / durationSec) * (vocalBins.length - 1);
+    const i0 = clamp(Math.floor(exactIdx), 0, vocalBins.length - 1);
+    const i1 = clamp(i0 + 1, 0, vocalBins.length - 1);
+    const frac = exactIdx - i0;
+    const v0 = clamp(Number(vocalBins[i0]) || 0, 0, 1);
+    const v1 = clamp(Number(vocalBins[i1]) || 0, 0, 1);
+    return v0 + (v1 - v0) * frac;
+  }
+
   function formatMinSecTenth(sec) {
     const safe = Math.max(0, Number(sec) || 0);
     const m = Math.floor(safe / 60);
@@ -115,24 +153,73 @@
     const onCurvesChange = typeof options.onCurvesChange === "function" ? options.onCurvesChange : () => {};
     const onOutPointChange = typeof options.onOutPointChange === "function" ? options.onOutPointChange : () => {};
     const onInPointChange = typeof options.onInPointChange === "function" ? options.onInPointChange : () => {};
+    const onSelectionChange = typeof options.onSelectionChange === "function" ? options.onSelectionChange : () => {};
 
     const state = {
-      deckA: { peaks: null, durationSec: 0, bpm: null, title: "Deck A" },
-      deckB: { peaks: null, durationSec: 0, bpm: null, title: "Deck B", rate: 1.0 },
+      activeLayer: "volume", // 'volume' | 'vocal'
+      deckA: { peaks: null, vocalBins: null, vocalSource: null, durationSec: 0, bpm: null, title: "Deck A" },
+      deckB: { peaks: null, vocalBins: null, vocalSource: null, durationSec: 0, bpm: null, title: "Deck B", rate: 1.0 },
       outPointSec: 0.0,
       inPointSec: 0.0,
       crossfadeSec: 8.0,
       overlapBars: 4,
       deckACurve: cloneCurve(DEFAULT_CURVE_PRESETS.equal_power.deck_a),
       deckBCurve: cloneCurve(DEFAULT_CURVE_PRESETS.equal_power.deck_b),
+      deckAVocalCurve: cloneCurve(DEFAULT_VOCAL_CURVE, DEFAULT_VOCAL_CURVE),
+      deckBVocalCurve: cloneCurve(DEFAULT_VOCAL_CURVE, DEFAULT_VOCAL_CURVE),
       playheadRelSec: null,
       playheadPhase: "idle",
-      hoverNode: null, // { lane: 'A'|'B', index: number }
-      drag: null,      // { kind: 'node'|'wave', lane: 'A'|'B', index?: number, startX: number, origCueSec: number }
+      hoverNode: null,    // { lane: 'A'|'B', index: number }
+      selectedNode: null, // { lane: 'A'|'B', index: number }
+      drag: null,         // { kind: 'node'|'wave', lane: 'A'|'B', index?: number, startX: number, origCueSec: number }
       tooltipText: null,
       tooltipX: 0,
       tooltipY: 0,
     };
+
+    function getActiveCurvePair() {
+      if (state.activeLayer === "vocal") {
+        return { A: state.deckAVocalCurve, B: state.deckBVocalCurve };
+      }
+      return { A: state.deckACurve, B: state.deckBCurve };
+    }
+
+    function getSelectionInfo() {
+      const pair = getActiveCurvePair();
+      const sel = state.selectedNode;
+      let canRemove = false;
+      if (sel && (sel.lane === "A" || sel.lane === "B")) {
+        const curve = pair[sel.lane];
+        canRemove =
+          Array.isArray(curve) &&
+          curve.length > MIN_CURVE_POINTS &&
+          sel.index > 0 &&
+          sel.index < curve.length - 1;
+      }
+      return {
+        layer: state.activeLayer,
+        selectedNode: sel ? { ...sel } : null,
+        canRemove,
+        countA: pair.A.length,
+        countB: pair.B.length,
+        minPoints: MIN_CURVE_POINTS,
+        maxPoints: MAX_CURVE_POINTS,
+      };
+    }
+
+    function notifySelectionChange() {
+      onSelectionChange(getSelectionInfo());
+    }
+
+    function notifyCurvesChange(presetName = "custom") {
+      onCurvesChange(
+        cloneCurve(state.deckACurve),
+        cloneCurve(state.deckBCurve, DEFAULT_CURVE_PRESETS.equal_power.deck_b),
+        cloneCurve(state.deckAVocalCurve, DEFAULT_VOCAL_CURVE),
+        cloneCurve(state.deckBVocalCurve, DEFAULT_VOCAL_CURVE),
+        presetName
+      );
+    }
 
     function getMetrics() {
       const rect = canvas.getBoundingClientRect();
@@ -187,6 +274,17 @@
       return { x, y, yTop, yBot };
     }
 
+    function formatNodeTooltip(lane, pt) {
+      const pctX = Math.round(pt[0] * 100);
+      const pctY = Math.round(pt[1] * 100);
+      if (state.activeLayer === "vocal") {
+        const db = (clamp(pt[1], 0, 1) - 1.0) * 24.0;
+        const dbStr = db === 0 ? "0 dB" : `${db.toFixed(1)} dB`;
+        return `Voz ${lane} · ${pctX}% · Mid ${pctY}% (${dbStr})`;
+      }
+      return `${lane} · ${pctX}% · Vol ${pctY}%`;
+    }
+
     function drawLaneWaveform(m, lane) {
       const isA = lane === "A";
       const laneY = isA ? m.laneAY : m.laneBY;
@@ -194,13 +292,14 @@
       const rate = isA ? 1.0 : Math.max(0.5, Number(deck.rate) || 1.0);
       const cueSec = isA ? state.outPointSec : state.inPointSec;
       const peaks = deck.peaks;
+      const vocalBins = deck.vocalBins;
       const dur = Number(deck.durationSec) || 0;
 
       // Fondo de pista
       ctx.fillStyle = isA ? "rgba(38, 16, 26, 0.72)" : "rgba(14, 30, 24, 0.72)";
       ctx.fillRect(m.padX, laneY, m.usableW, m.laneH);
 
-      // Barras de forma de onda alineadas en tiempo real
+      // Barras de forma de onda + zonas vocales alineadas en tiempo real
       const stepPx = 3;
       const barW = 2;
       const midY = laneY + m.laneH * 0.5;
@@ -213,8 +312,13 @@
         const inPostContext = relSec > m.boxSec;
         const outsideTrack = dur > 0 ? (trackSec < 0 || trackSec > dur) : true;
 
+        const vocalVal = outsideTrack ? 0 : sampleVocalAtSec(vocalBins, dur, trackSec);
+        if (vocalVal >= 0.35) {
+          ctx.fillStyle = `rgba(251, 191, 36, ${(0.12 + vocalVal * 0.18).toFixed(2)})`;
+          ctx.fillRect(x, laneY + 1, stepPx, m.laneH - 2);
+        }
+
         if (!isA && inPreContext && trackSec < cueSec) {
-          // Deck B antes de entrar: atenuado si tiene audio previo al In
           const ampPre = outsideTrack ? 0.04 : samplePeakAtSec(peaks, dur, trackSec);
           const barH = Math.max(3, ampPre * maxAmpH * 0.75);
           ctx.fillStyle = "rgba(134, 239, 172, 0.14)";
@@ -238,28 +342,63 @@
       ctx.fillRect(m.padX, laneY, m.boxStartX - m.padX, m.laneH);
       ctx.fillRect(m.boxEndX, laneY, (m.padX + m.usableW) - m.boxEndX, m.laneH);
 
-      // Etiqueta de pista
+      // Etiqueta de pista + fuente de detección vocal
       ctx.font = "bold 10px system-ui, sans-serif";
       ctx.fillStyle = isA ? "#FDA4AF" : "#86EFAC";
       const prefix = isA ? "DECK A · SALIDA" : "DECK B · ENTRADA";
       const title = deck.title ? ` — ${deck.title}` : "";
-      ctx.fillText(`${prefix}${title}`.slice(0, 48), m.padX + 8, laneY + 13);
+      const vocalTag = deck.vocalSource === "lrc"
+        ? " · Voz .lrc"
+        : (deck.vocalSource === "dsp" ? " · Voz DSP" : "");
+      ctx.fillText(`${prefix}${title}`.slice(0, 42) + vocalTag, m.padX + 8, laneY + 13);
+    }
+
+    function drawBackgroundLayerCurve(m, lane, layerKind) {
+      const isA = lane === "A";
+      const curve = layerKind === "vocal"
+        ? (isA ? state.deckAVocalCurve : state.deckBVocalCurve)
+        : (isA ? state.deckACurve : state.deckBCurve);
+      if (!Array.isArray(curve) || curve.length < 2) return;
+      const pts = curve.map((pt) => curveToCanvasPoint(m, lane, pt));
+      ctx.save();
+      ctx.strokeStyle = layerKind === "vocal"
+        ? "rgba(251, 191, 36, 0.34)"
+        : (isA ? "rgba(244, 114, 182, 0.28)" : "rgba(74, 222, 128, 0.28)");
+      ctx.lineWidth = 1.4;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      pts.forEach((p, idx) => {
+        if (idx === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+      ctx.stroke();
+      ctx.restore();
     }
 
     function drawLaneCurve(m, lane) {
       const isA = lane === "A";
-      const curve = isA ? state.deckACurve : state.deckBCurve;
+      const isVocalLayer = state.activeLayer === "vocal";
+      const pair = getActiveCurvePair();
+      const curve = pair[lane];
       if (!Array.isArray(curve) || curve.length < 2) return;
 
+      drawBackgroundLayerCurve(m, lane, isVocalLayer ? "volume" : "vocal");
+
       const pts = curve.map((pt) => curveToCanvasPoint(m, lane, pt));
-      const strokeColor = isA ? "#F472B6" : "#4ADE80";
-      const fillColor = isA ? "rgba(244, 114, 182, 0.14)" : "rgba(74, 222, 128, 0.14)";
+      const strokeColor = isVocalLayer
+        ? (isA ? "#22D3EE" : "#FBBF24")
+        : (isA ? "#F472B6" : "#4ADE80");
+      const fillColor = isVocalLayer
+        ? (isA ? "rgba(34, 211, 238, 0.14)" : "rgba(251, 191, 36, 0.14)")
+        : (isA ? "rgba(244, 114, 182, 0.14)" : "rgba(74, 222, 128, 0.14)");
       const startGainY = pts[0].y;
       const endGainY = pts[pts.length - 1].y;
 
       // Extensión suave hacia contexto previo y posterior
       ctx.save();
-      ctx.strokeStyle = isA ? "rgba(244, 114, 182, 0.42)" : "rgba(74, 222, 128, 0.42)";
+      ctx.strokeStyle = isVocalLayer
+        ? (isA ? "rgba(34, 211, 238, 0.42)" : "rgba(251, 191, 36, 0.42)")
+        : (isA ? "rgba(244, 114, 182, 0.42)" : "rgba(74, 222, 128, 0.42)");
       ctx.lineWidth = 1.6;
       ctx.setLineDash([4, 4]);
       ctx.beginPath();
@@ -295,18 +434,29 @@
       ctx.stroke();
       ctx.restore();
 
-      // Nodos de control arrastrables
+      // Nodos de control arrastrables (3..10 puntos)
       pts.forEach((p, idx) => {
+        const isSelected = Boolean(
+          state.selectedNode && state.selectedNode.lane === lane && state.selectedNode.index === idx
+        );
         const isHot =
           (state.drag && state.drag.kind === "node" && state.drag.lane === lane && state.drag.index === idx) ||
           (state.hoverNode && state.hoverNode.lane === lane && state.hoverNode.index === idx);
 
+        if (isSelected) {
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, NODE_DRAW_RADIUS_PX + 4.5, 0, Math.PI * 2);
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.72)";
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
+        }
+
         ctx.beginPath();
-        ctx.arc(p.x, p.y, isHot ? NODE_DRAW_RADIUS_PX + 2 : NODE_DRAW_RADIUS_PX, 0, Math.PI * 2);
+        ctx.arc(p.x, p.y, isHot || isSelected ? NODE_DRAW_RADIUS_PX + 2 : NODE_DRAW_RADIUS_PX, 0, Math.PI * 2);
         ctx.fillStyle = "#141014";
         ctx.fill();
         ctx.lineWidth = 2.4;
-        ctx.strokeStyle = isHot ? "#FFFFFF" : strokeColor;
+        ctx.strokeStyle = isHot || isSelected ? "#FFFFFF" : strokeColor;
         ctx.stroke();
 
         ctx.beginPath();
@@ -321,7 +471,6 @@
       const boxBottom = m.laneBY + m.laneH;
       const boxW = m.boxEndX - m.boxStartX;
 
-      // Rejilla de barras reales dentro de la caja de mezcla
       const barsCount = Number(state.overlapBars) > 0 ? Number(state.overlapBars) : 0;
       if (barsCount > 0) {
         const totalBeats = barsCount * 4;
@@ -355,7 +504,6 @@
           }
         }
       } else {
-        // Modo manual: marcas por segundo
         const stepSec = m.boxSec > 16 ? 2 : 1;
         for (let s = 0; s <= m.boxSec; s += stepSec) {
           const x = m.boxStartX + (s / m.boxSec) * boxW;
@@ -373,12 +521,12 @@
         }
       }
 
-      // Marco de la caja de transición
-      ctx.strokeStyle = "rgba(212, 106, 126, 0.85)";
+      ctx.strokeStyle = state.activeLayer === "vocal"
+        ? "rgba(34, 211, 238, 0.85)"
+        : "rgba(212, 106, 126, 0.85)";
       ctx.lineWidth = 1.8;
       ctx.strokeRect(m.boxStartX, boxTop, boxW, boxBottom - boxTop);
 
-      // Etiquetas de cabecera (-3s, OUT/IN, +3s) sin solapamiento con B1
       ctx.save();
       ctx.font = "700 10px system-ui, sans-serif";
       ctx.textAlign = "left";
@@ -410,7 +558,6 @@
       ctx.lineTo(clampedX, yBot);
       ctx.stroke();
 
-      // Cabeza triangular superior verde/cian
       ctx.fillStyle = "#4ADE80";
       ctx.beginPath();
       ctx.moveTo(clampedX, yTop + 6);
@@ -432,7 +579,7 @@
       const ty = clamp(state.tooltipY - 28, 4, m.height - boxH - 4);
 
       ctx.fillStyle = "rgba(14, 11, 18, 0.94)";
-      ctx.strokeStyle = "#D46A7E";
+      ctx.strokeStyle = state.activeLayer === "vocal" ? "#22D3EE" : "#D46A7E";
       ctx.lineWidth = 1;
       ctx.fillRect(tx, ty, boxW, boxH);
       ctx.strokeRect(tx, ty, boxW, boxH);
@@ -470,10 +617,11 @@
     }
 
     function hitTestNode(m, x, y) {
+      const pair = getActiveCurvePair();
       let best = null;
       let bestDist = NODE_HIT_RADIUS_PX;
       for (const lane of ["A", "B"]) {
-        const curve = lane === "A" ? state.deckACurve : state.deckBCurve;
+        const curve = pair[lane];
         for (let i = 0; i < curve.length; i++) {
           const p = curveToCanvasPoint(m, lane, curve[i]);
           const dist = Math.hypot(x - p.x, y - p.y);
@@ -493,10 +641,12 @@
     }
 
     function onPointerDown(evt) {
+      if (evt.button === 2) return;
       const m = getMetrics();
       const { x, y } = getLocalCoords(evt);
       const nodeHit = hitTestNode(m, x, y);
       if (nodeHit) {
+        state.selectedNode = { lane: nodeHit.lane, index: nodeHit.index };
         state.drag = {
           kind: "node",
           lane: nodeHit.lane,
@@ -510,12 +660,18 @@
           } catch (_) {}
         }
         canvas.style.cursor = "grabbing";
-        const pt = (nodeHit.lane === "A" ? state.deckACurve : state.deckBCurve)[nodeHit.index];
-        state.tooltipText = `${nodeHit.lane} · ${Math.round(pt[0] * 100)}% · Vol ${Math.round(pt[1] * 100)}%`;
+        const pt = getActiveCurvePair()[nodeHit.lane][nodeHit.index];
+        state.tooltipText = formatNodeTooltip(nodeHit.lane, pt);
         state.tooltipX = x;
         state.tooltipY = y;
         render();
+        notifySelectionChange();
         return;
+      }
+
+      if (state.selectedNode) {
+        state.selectedNode = null;
+        notifySelectionChange();
       }
 
       const lane = hitTestLane(m, y);
@@ -547,8 +703,7 @@
 
       if (state.drag) {
         if (state.drag.kind === "node") {
-          const isA = state.drag.lane === "A";
-          const curve = isA ? state.deckACurve : state.deckBCurve;
+          const curve = getActiveCurvePair()[state.drag.lane];
           const idx = state.drag.index;
           const boxW = Math.max(1, m.boxEndX - m.boxStartX);
           const refPt = curveToCanvasPoint(m, state.drag.lane, curve[idx]);
@@ -560,18 +715,18 @@
           } else if (idx === curve.length - 1) {
             newT = 1.0;
           } else {
-            const minT = curve[idx - 1][0] + 0.04;
-            const maxT = curve[idx + 1][0] - 0.04;
+            const minT = curve[idx - 1][0] + 0.02;
+            const maxT = curve[idx + 1][0] - 0.02;
             newT = clamp(newT, minT, maxT);
           }
 
           const newGain = clamp((refPt.yBot - y) / spanY, 0, 1);
           curve[idx] = [Number(newT.toFixed(4)), Number(newGain.toFixed(4))];
-          state.tooltipText = `${state.drag.lane} · ${Math.round(newT * 100)}% · Vol ${Math.round(newGain * 100)}%`;
+          state.tooltipText = formatNodeTooltip(state.drag.lane, curve[idx]);
           state.tooltipX = x;
           state.tooltipY = y;
           render();
-          onCurvesChange(cloneCurve(state.deckACurve), cloneCurve(state.deckBCurve), "custom");
+          notifyCurvesChange("custom");
           return;
         }
 
@@ -606,8 +761,8 @@
       state.hoverNode = hoverHit ? { lane: hoverHit.lane, index: hoverHit.index } : null;
       if (hoverHit) {
         canvas.style.cursor = "grab";
-        const pt = (hoverHit.lane === "A" ? state.deckACurve : state.deckBCurve)[hoverHit.index];
-        state.tooltipText = `${hoverHit.lane} · ${Math.round(pt[0] * 100)}% · Vol ${Math.round(pt[1] * 100)}%`;
+        const pt = getActiveCurvePair()[hoverHit.lane][hoverHit.index];
+        state.tooltipText = formatNodeTooltip(hoverHit.lane, pt);
         state.tooltipX = x;
         state.tooltipY = y;
       } else {
@@ -645,14 +800,111 @@
       }
     }
 
+    function onDoubleClick(evt) {
+      const m = getMetrics();
+      const { x, y } = getLocalCoords(evt);
+      const lane = hitTestLane(m, y);
+      if (!lane) return;
+      if (x < m.boxStartX || x > m.boxEndX) return;
+      if (hitTestNode(m, x, y)) return;
+
+      const curve = getActiveCurvePair()[lane];
+      if (curve.length >= MAX_CURVE_POINTS) {
+        state.tooltipText = `Máximo ${MAX_CURVE_POINTS} puntos por curva`;
+        state.tooltipX = x;
+        state.tooltipY = y;
+        render();
+        return;
+      }
+
+      const boxW = Math.max(1, m.boxEndX - m.boxStartX);
+      const refPt = curveToCanvasPoint(m, lane, [0.5, 0.5]);
+      const spanY = Math.max(1, refPt.yBot - refPt.yTop);
+      let newT = clamp((x - m.boxStartX) / boxW, 0.03, 0.97);
+      const newVal = clamp((refPt.yBot - y) / spanY, 0, 1);
+
+      while (curve.some((pt) => Math.abs(pt[0] - newT) < 0.02)) {
+        newT = clamp(newT + 0.025, 0.03, 0.97);
+        if (newT >= 0.97) break;
+      }
+
+      const newNode = [Number(newT.toFixed(4)), Number(newVal.toFixed(4))];
+      curve.push(newNode);
+      curve.sort((a, b) => a[0] - b[0]);
+      curve[0][0] = 0.0;
+      curve[curve.length - 1][0] = 1.0;
+
+      const insertedIdx = curve.indexOf(newNode);
+      state.selectedNode = insertedIdx >= 0 ? { lane, index: insertedIdx } : null;
+      state.tooltipText = formatNodeTooltip(lane, newNode);
+      state.tooltipX = x;
+      state.tooltipY = y;
+
+      render();
+      notifyCurvesChange("custom");
+      notifySelectionChange();
+    }
+
+    function removeNodeAt(lane, index) {
+      const curve = getActiveCurvePair()[lane];
+      if (!Array.isArray(curve) || curve.length <= MIN_CURVE_POINTS) return false;
+      if (index <= 0 || index >= curve.length - 1) return false;
+      curve.splice(index, 1);
+      state.selectedNode = null;
+      state.hoverNode = null;
+      state.tooltipText = null;
+      render();
+      notifyCurvesChange("custom");
+      notifySelectionChange();
+      return true;
+    }
+
+    function onContextMenu(evt) {
+      evt.preventDefault();
+      const m = getMetrics();
+      const { x, y } = getLocalCoords(evt);
+      const hit = hitTestNode(m, x, y);
+      if (!hit) return;
+      const curve = getActiveCurvePair()[hit.lane];
+      if (hit.index <= 0 || hit.index >= curve.length - 1) {
+        state.tooltipText = "Los extremos inicio/fin están anclados";
+        state.tooltipX = x;
+        state.tooltipY = y;
+        render();
+        return;
+      }
+      if (curve.length <= MIN_CURVE_POINTS) {
+        state.tooltipText = `Mínimo ${MIN_CURVE_POINTS} puntos por curva`;
+        state.tooltipX = x;
+        state.tooltipY = y;
+        render();
+        return;
+      }
+      removeNodeAt(hit.lane, hit.index);
+    }
+
+    function removeSelectedNode() {
+      if (!state.selectedNode) return false;
+      return removeNodeAt(state.selectedNode.lane, state.selectedNode.index);
+    }
+
     canvas.addEventListener("pointerdown", onPointerDown);
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerup", endDrag);
     canvas.addEventListener("pointercancel", endDrag);
     canvas.addEventListener("pointerleave", onPointerLeave);
+    canvas.addEventListener("dblclick", onDoubleClick);
+    canvas.addEventListener("contextmenu", onContextMenu);
 
     function setState(partial) {
       if (!partial || typeof partial !== "object") return;
+      if (partial.activeLayer === "volume" || partial.activeLayer === "vocal") {
+        if (state.activeLayer !== partial.activeLayer) {
+          state.selectedNode = null;
+          state.hoverNode = null;
+        }
+        state.activeLayer = partial.activeLayer;
+      }
       if (partial.deckA) state.deckA = { ...state.deckA, ...partial.deckA };
       if (partial.deckB) state.deckB = { ...state.deckB, ...partial.deckB };
       if (typeof partial.outPointSec === "number") state.outPointSec = Math.max(0, partial.outPointSec);
@@ -660,8 +912,11 @@
       if (typeof partial.crossfadeSec === "number") state.crossfadeSec = Math.max(0.5, partial.crossfadeSec);
       if (typeof partial.overlapBars === "number") state.overlapBars = partial.overlapBars;
       if (Array.isArray(partial.deckACurve)) state.deckACurve = cloneCurve(partial.deckACurve);
-      if (Array.isArray(partial.deckBCurve)) state.deckBCurve = cloneCurve(partial.deckBCurve);
+      if (Array.isArray(partial.deckBCurve)) state.deckBCurve = cloneCurve(partial.deckBCurve, DEFAULT_CURVE_PRESETS.equal_power.deck_b);
+      if (Array.isArray(partial.deckAVocalCurve)) state.deckAVocalCurve = cloneCurve(partial.deckAVocalCurve, DEFAULT_VOCAL_CURVE);
+      if (Array.isArray(partial.deckBVocalCurve)) state.deckBVocalCurve = cloneCurve(partial.deckBVocalCurve, DEFAULT_VOCAL_CURVE);
       render();
+      notifySelectionChange();
     }
 
     function setPlayhead(relSec, phase = "idle") {
@@ -676,6 +931,8 @@
       canvas.removeEventListener("pointerup", endDrag);
       canvas.removeEventListener("pointercancel", endDrag);
       canvas.removeEventListener("pointerleave", onPointerLeave);
+      canvas.removeEventListener("dblclick", onDoubleClick);
+      canvas.removeEventListener("contextmenu", onContextMenu);
     }
 
     render();
@@ -683,12 +940,17 @@
     return {
       setState,
       setPlayhead,
+      removeSelectedNode,
+      getSelectionInfo,
       render,
       destroy,
     };
   }
 
   window.DjutaVisualTransitionEditor = {
+    MIN_CURVE_POINTS,
+    MAX_CURVE_POINTS,
+    DEFAULT_VOCAL_CURVE,
     DEFAULT_CURVE_PRESETS,
     barsToSeconds,
     evaluateCurveGain,

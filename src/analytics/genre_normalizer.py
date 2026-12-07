@@ -362,6 +362,35 @@ def clean_raw_genres(raw_genres: Iterable[str] | None) -> list[str]:
     return cleaned_list
 
 
+def sanitize_manual_genre_name(raw: str) -> str:
+    """Valida un nombre de género creado manualmente preservando su texto literal limpio."""
+    raw_txt = _WHITESPACE_RE.sub(" ", str(raw or "").strip())
+    if not raw_txt or len(raw_txt) < 2 or len(raw_txt) > 48:
+        raise ValueError("Nombre de género inválido o vacío (ej. evita 'Otro' o etiquetas vacías).")
+    if "http://" in raw_txt.lower() or "https://" in raw_txt.lower():
+        raise ValueError("Nombre de género inválido o vacío (ej. evita 'Otro' o etiquetas vacías).")
+    if _NUMERIC_TAG_RE.match(raw_txt):
+        raise ValueError("Nombre de género inválido o vacío (ej. evita 'Otro' o etiquetas vacías).")
+
+    norm = normalize_genre_text(raw_txt)
+    if norm in _DIRTY_GENRE_TOKENS or slugify_genre(raw_txt) in ("unknown", ""):
+        raise ValueError("Nombre de género inválido o vacío (ej. evita 'Otro' o etiquetas vacías).")
+    return raw_txt
+
+
+def find_genre_synonym_target(raw: str) -> str | None:
+    """Devuelve el género canónico sugerido si el texto coincide con un alias conocido (ej. 'Baile Funk' -> 'Funk Brasileño')."""
+    norm = normalize_genre_text(raw)
+    if not norm:
+        return None
+    target = _CANONICAL_GENRE_ALIASES.get(norm)
+    if target is None:
+        return None
+    if normalize_genre_text(target) == norm:
+        return None
+    return target
+
+
 def ensure_base_genres_seeded(con: sqlite3.Connection) -> None:
     """Garantiza que los géneros base útiles de DJUTA existan en la tabla genres."""
     con.executemany(

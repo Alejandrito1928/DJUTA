@@ -25,7 +25,9 @@ from src.analytics.genre_normalizer import (
     classify_macro_genre,
     clean_raw_genres,
     ensure_base_genres_seeded,
+    find_genre_synonym_target,
     normalize_genre_text,
+    sanitize_manual_genre_name,
     slugify_genre,
     _match_text_to_macro_genre,
 )
@@ -33,6 +35,7 @@ from src.analytics.mix_engine import (
     DEFAULT_WAVEFORM_BINS,
     VALID_OVERLAP_BARS,
     VALID_TRANSITION_PRESETS,
+    bars_to_seconds,
     evaluate_setlist_link,
     evaluate_track_compatibility,
     optimize_setlist_order,
@@ -1588,49 +1591,97 @@ def list_genres(con: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-def create_genre(con: sqlite3.Connection, name: str) -> dict[str, Any]:
-    """Crea o recupera de forma idempotente un género personalizado limpio."""
-    cleaned_list = clean_raw_genres([name])
-    if not cleaned_list:
-        raise ValueError("Nombre de género inválido o vacío (ej. evita 'Otro' o etiquetas vacías).")
-    clean_name = cleaned_list[0]
-    slug = slugify_genre(clean_name)
+def create_genre(
+    con: sqlite3.Connection,
+    name: str,
+    *,
+    force_literal: bool = False,
+) -> dict[str, Any]:
+    """Crea un género literal o avisa ante duplicado exacto / sinónimo conocido."""
+    literal_name = sanitize_manual_genre_name(name)
+    norm_input = normalize_genre_text(literal_name)
+    slug = slugify_genre(literal_name)
 
-    existing = con.execute(
+    all_rows = con.execute(
         """
         SELECT genre_id, genre_slug, genre_name, macro_genre_slug
         FROM genres
-        WHERE genre_slug = ? OR lower(genre_name) = lower(?)
-        LIMIT 1;
-        """,
-        (slug, clean_name),
-    ).fetchone()
-    if existing is not None:
-        return {
-            "genre_id": int(existing["genre_id"]),
-            "genre_slug": str(existing["genre_slug"]),
-            "genre_name": str(existing["genre_name"]),
-            "macro_genre_slug": existing["macro_genre_slug"],
-            "created": False,
-        }
+        ORDER BY genre_id ASC;
+        """
+    ).fetchall()
+    for existing in all_rows:
+        if (
+            normalize_genre_text(str(existing["genre_name"])) == norm_input
+            or str(existing["genre_slug"]) == slug
+        ):
+            return {
+                "genre_id": int(existing["genre_id"]),
+                "genre_slug": str(existing["genre_slug"]),
+                "genre_name": str(existing["genre_name"]),
+                "macro_genre_slug": existing["macro_genre_slug"],
+                "created": False,
+                "exact_duplicate": True,
+                "needs_confirmation": False,
+            }
 
-    inferred_macro = _match_text_to_macro_genre(normalize_genre_text(clean_name))
+    if not force_literal:
+        synonym_target = find_genre_synonym_target(literal_name)
+        if synonym_target is not None:
+            syn_norm = normalize_genre_text(synonym_target)
+            syn_slug = slugify_genre(synonym_target)
+            suggested_row = next(
+                (
+                    row
+                    for row in all_rows
+                    if normalize_genre_text(str(row["genre_name"])) == syn_norm
+                    or str(row["genre_slug"]) == syn_slug
+                ),
+                None,
+            )
+            syn_id = int(suggested_row["genre_id"]) if suggested_row is not None else None
+            syn_name = str(suggested_row["genre_name"]) if suggested_row is not None else synonym_target
+            syn_slug_out = str(suggested_row["genre_slug"]) if suggested_row is not None else syn_slug
+            syn_macro = (
+                suggested_row["macro_genre_slug"]
+                if suggested_row is not None
+                else _match_text_to_macro_genre(syn_norm)
+            )
+            return {
+                "genre_id": syn_id,
+                "genre_slug": syn_slug_out,
+                "genre_name": syn_name,
+                "macro_genre_slug": syn_macro,
+                "created": False,
+                "exact_duplicate": False,
+                "needs_confirmation": True,
+                "requested_name": literal_name,
+                "suggested_genre_name": syn_name,
+                "suggested_genre_id": syn_id,
+                "warning": (
+                    f'"{literal_name}" suele agruparse en "{syn_name}". '
+                    f'¿Crear "{literal_name}" de todas formas?'
+                ),
+            }
+
+    inferred_macro = _match_text_to_macro_genre(norm_input)
     with con:
         cur = con.execute(
             """
             INSERT INTO genres (genre_slug, genre_name, macro_genre_slug)
             VALUES (?, ?, ?);
             """,
-            (slug, clean_name, inferred_macro),
+            (slug, literal_name, inferred_macro),
         )
         genre_id = int(cur.lastrowid)
 
     return {
         "genre_id": genre_id,
         "genre_slug": slug,
-        "genre_name": clean_name,
+        "genre_name": literal_name,
         "macro_genre_slug": inferred_macro,
         "created": True,
+        "exact_duplicate": False,
+        "needs_confirmation": False,
     }
 
 
@@ -1665,7 +1716,7 @@ def batch_update_track_genres(
 
     for g_name in add_genre_names or []:
         if str(g_name).strip():
-            created = create_genre(con, str(g_name))
+            created = create_genre(con, str(g_name), force_literal=True)
             resolved_add_ids.add(int(created["genre_id"]))
 
     for g_name in remove_genre_names or []:
@@ -2279,9 +2330,61 @@ def _hydrate_tracks_by_ids(
     return {int(item["track_id"]): item for item in hydrated}
 
 
+def _format_saved_transition_row(
+    row: sqlite3.Row,
+    tracks_by_id: dict[int, dict[str, Any]],
+) -> dict[str, Any]:
+    from_id = int(row["from_track_id"])
+    to_id = int(row["to_track_id"])
+    from_track = tracks_by_id.get(from_id)
+    to_track = tracks_by_id.get(to_id)
+    from_bpm = (from_track.get("audio_features") or {}).get("bpm") if from_track else None
+    bars = int(row["bars"])
+    crossfade_sec = bars_to_seconds(from_bpm, bars)
+    vol_a_json = row["volume_curve_a_json"]
+    vol_b_json = row["volume_curve_b_json"]
+    voc_a_json = row["vocal_curve_a_json"]
+    voc_b_json = row["vocal_curve_b_json"]
+    vol_a = parse_transition_curve(vol_a_json)
+    vol_b = parse_transition_curve(vol_b_json)
+    voc_a = parse_transition_curve(voc_a_json)
+    voc_b = parse_transition_curve(voc_b_json)
+    return {
+        "transition_id": int(row["transition_id"]),
+        "id": int(row["transition_id"]),
+        "from_track_id": from_id,
+        "to_track_id": to_id,
+        "out_sec": float(row["out_sec"]),
+        "in_sec": float(row["in_sec"]),
+        "out_point_sec": float(row["out_sec"]),
+        "in_point_sec": float(row["in_sec"]),
+        "bars": bars,
+        "overlap_bars": bars,
+        "crossfade_sec": crossfade_sec,
+        "volume_curve_a_json": vol_a_json,
+        "volume_curve_b_json": vol_b_json,
+        "vocal_curve_a_json": voc_a_json,
+        "vocal_curve_b_json": voc_b_json,
+        "volume_curve_a": vol_a,
+        "volume_curve_b": vol_b,
+        "vocal_curve_a": voc_a,
+        "vocal_curve_b": voc_b,
+        "deck_a_curve_json": vol_a_json,
+        "deck_b_curve_json": vol_b_json,
+        "deck_a_curve": vol_a,
+        "deck_b_curve": vol_b,
+        "bass_swap": bool(int(row["bass_swap"])),
+        "updated_at": str(row["updated_at"]),
+        "from_track": from_track,
+        "to_track": to_track,
+    }
+
+
 def _format_mix_transition_row(
     row: sqlite3.Row,
     tracks_by_id: dict[int, dict[str, Any]],
+    *,
+    saved_transition_id: int | None = None,
 ) -> dict[str, Any]:
     from_id = int(row["from_track_id"])
     to_id = int(row["to_track_id"])
@@ -2294,20 +2397,42 @@ def _format_mix_transition_row(
     )
     deck_a_json = row["deck_a_curve_json"] if "deck_a_curve_json" in row_keys else None
     deck_b_json = row["deck_b_curve_json"] if "deck_b_curve_json" in row_keys else None
+    vocal_a_json = row["vocal_curve_a_json"] if "vocal_curve_a_json" in row_keys else None
+    vocal_b_json = row["vocal_curve_b_json"] if "vocal_curve_b_json" in row_keys else None
+    vol_a = parse_transition_curve(deck_a_json)
+    vol_b = parse_transition_curve(deck_b_json)
+    voc_a = parse_transition_curve(vocal_a_json)
+    voc_b = parse_transition_curve(vocal_b_json)
+    out_sec = float(row["out_point_sec"])
+    in_sec = float(row["in_point_sec"])
+    row_id = int(row["id"])
     return {
-        "id": int(row["id"]),
+        "id": row_id,
+        "transition_id": saved_transition_id if saved_transition_id is not None else row_id,
+        "saved_transition_id": saved_transition_id,
         "from_track_id": from_id,
         "to_track_id": to_id,
-        "out_point_sec": float(row["out_point_sec"]),
-        "in_point_sec": float(row["in_point_sec"]),
+        "out_point_sec": out_sec,
+        "in_point_sec": in_sec,
+        "out_sec": out_sec,
+        "in_sec": in_sec,
         "crossfade_sec": float(row["crossfade_sec"]),
         "curve_type": str(row["curve_type"]),
         "overlap_bars": overlap_bars,
+        "bars": overlap_bars,
         "transition_preset": transition_preset,
         "deck_a_curve_json": deck_a_json,
         "deck_b_curve_json": deck_b_json,
-        "deck_a_curve": parse_transition_curve(deck_a_json),
-        "deck_b_curve": parse_transition_curve(deck_b_json),
+        "volume_curve_a_json": deck_a_json,
+        "volume_curve_b_json": deck_b_json,
+        "vocal_curve_a_json": vocal_a_json,
+        "vocal_curve_b_json": vocal_b_json,
+        "deck_a_curve": vol_a,
+        "deck_b_curve": vol_b,
+        "volume_curve_a": vol_a,
+        "volume_curve_b": vol_b,
+        "vocal_curve_a": voc_a,
+        "vocal_curve_b": voc_b,
         "bass_swap": bool(int(row["bass_swap"])),
         "bpm_sync": bool(int(row["bpm_sync"])),
         "compatibility_score": float(row["compatibility_score"]) if row["compatibility_score"] is not None else None,
@@ -2319,6 +2444,182 @@ def _format_mix_transition_row(
     }
 
 
+def upsert_saved_transition(
+    con: sqlite3.Connection,
+    payload: dict[str, Any],
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+) -> dict[str, Any]:
+    """Crea o actualiza la transición guardada para from_track_id en saved_transitions (STRICT)."""
+    from_id = int(payload["from_track_id"])
+    to_id = int(payload["to_track_id"])
+
+    tracks_by_id = _hydrate_tracks_by_ids(
+        con,
+        [from_id, to_id],
+        active_eq=active_eq,
+        prefer_tier=prefer_tier,
+    )
+    if tracks_by_id.get(from_id) is None:
+        raise LookupError(f"Pista origen no encontrada: track_id={from_id}")
+    if tracks_by_id.get(to_id) is None:
+        raise LookupError(f"Pista destino no encontrada: track_id={to_id}")
+
+    raw_bars = payload.get("bars") if payload.get("bars") is not None else payload.get("overlap_bars")
+    bars = 4 if raw_bars is None else int(raw_bars)
+    if isinstance(raw_bars, bool) or bars not in VALID_OVERLAP_BARS:
+        raise ValueError(f"bars inválido: {raw_bars}. Valores permitidos: 0, 2, 4, 8.")
+
+    raw_out = payload.get("out_sec") if payload.get("out_sec") is not None else payload.get("out_point_sec", 0.0)
+    raw_in = payload.get("in_sec") if payload.get("in_sec") is not None else payload.get("in_point_sec", 0.0)
+    out_sec = max(0.0, float(raw_out or 0.0))
+    in_sec = max(0.0, float(raw_in or 0.0))
+
+    vol_a_json = serialize_transition_curve(
+        payload.get("volume_curve_a_json")
+        if payload.get("volume_curve_a_json") is not None
+        else payload.get("deck_a_curve_json")
+    )
+    vol_b_json = serialize_transition_curve(
+        payload.get("volume_curve_b_json")
+        if payload.get("volume_curve_b_json") is not None
+        else payload.get("deck_b_curve_json")
+    )
+    voc_a_json = serialize_transition_curve(payload.get("vocal_curve_a_json"))
+    voc_b_json = serialize_transition_curve(payload.get("vocal_curve_b_json"))
+    bass_swap_int = 1 if payload.get("bass_swap") else 0
+    now_iso = _utc_now_iso()
+
+    with con:
+        con.execute(
+            """
+            INSERT INTO saved_transitions (
+                from_track_id, to_track_id, out_sec, in_sec, bars,
+                volume_curve_a_json, volume_curve_b_json,
+                vocal_curve_a_json, vocal_curve_b_json,
+                bass_swap, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(from_track_id) DO UPDATE SET
+                to_track_id = excluded.to_track_id,
+                out_sec = excluded.out_sec,
+                in_sec = excluded.in_sec,
+                bars = excluded.bars,
+                volume_curve_a_json = excluded.volume_curve_a_json,
+                volume_curve_b_json = excluded.volume_curve_b_json,
+                vocal_curve_a_json = excluded.vocal_curve_a_json,
+                vocal_curve_b_json = excluded.vocal_curve_b_json,
+                bass_swap = excluded.bass_swap,
+                updated_at = excluded.updated_at;
+            """,
+            (
+                from_id,
+                to_id,
+                out_sec,
+                in_sec,
+                bars,
+                vol_a_json,
+                vol_b_json,
+                voc_a_json,
+                voc_b_json,
+                bass_swap_int,
+                now_iso,
+            ),
+        )
+
+    row = con.execute(
+        """
+        SELECT
+            transition_id, from_track_id, to_track_id, out_sec, in_sec, bars,
+            volume_curve_a_json, volume_curve_b_json,
+            vocal_curve_a_json, vocal_curve_b_json,
+            bass_swap, updated_at
+        FROM saved_transitions
+        WHERE from_track_id = ?
+        LIMIT 1;
+        """,
+        (from_id,),
+    ).fetchone()
+    assert row is not None
+    return _format_saved_transition_row(row, tracks_by_id)
+
+
+def list_saved_transitions(
+    con: sqlite3.Connection,
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Lista las transiciones guardadas en saved_transitions hidratadas."""
+    safe_limit = max(1, min(500, int(limit)))
+    rows = con.execute(
+        """
+        SELECT
+            transition_id, from_track_id, to_track_id, out_sec, in_sec, bars,
+            volume_curve_a_json, volume_curve_b_json,
+            vocal_curve_a_json, vocal_curve_b_json,
+            bass_swap, updated_at
+        FROM saved_transitions
+        ORDER BY updated_at DESC, transition_id DESC
+        LIMIT ?;
+        """,
+        (safe_limit,),
+    ).fetchall()
+    needed_ids = [int(r["from_track_id"]) for r in rows] + [int(r["to_track_id"]) for r in rows]
+    tracks_by_id = _hydrate_tracks_by_ids(
+        con,
+        needed_ids,
+        active_eq=active_eq,
+        prefer_tier=prefer_tier,
+    )
+    items = [_format_saved_transition_row(r, tracks_by_id) for r in rows]
+    return {"total": len(items), "items": items}
+
+
+def get_saved_transition_by_track(
+    con: sqlite3.Connection,
+    track_id: int,
+    *,
+    active_eq: EqProfileSpec,
+    prefer_tier: str = "flac_archive",
+) -> dict[str, Any] | None:
+    """Obtiene la transición guardada asociada a from_track_id si existe."""
+    row = con.execute(
+        """
+        SELECT
+            transition_id, from_track_id, to_track_id, out_sec, in_sec, bars,
+            volume_curve_a_json, volume_curve_b_json,
+            vocal_curve_a_json, vocal_curve_b_json,
+            bass_swap, updated_at
+        FROM saved_transitions
+        WHERE from_track_id = ?
+        LIMIT 1;
+        """,
+        (int(track_id),),
+    ).fetchone()
+    if row is None:
+        return None
+    tracks_by_id = _hydrate_tracks_by_ids(
+        con,
+        [int(row["from_track_id"]), int(row["to_track_id"])],
+        active_eq=active_eq,
+        prefer_tier=prefer_tier,
+    )
+    return _format_saved_transition_row(row, tracks_by_id)
+
+
+def delete_saved_transition(con: sqlite3.Connection, transition_id: int) -> bool:
+    """Elimina una transición de saved_transitions por transition_id."""
+    with con:
+        cur = con.execute(
+            "DELETE FROM saved_transitions WHERE transition_id = ?;",
+            (int(transition_id),),
+        )
+    return cur.rowcount > 0
+
+
 def list_mix_transitions(
     con: sqlite3.Connection,
     *,
@@ -2326,17 +2627,32 @@ def list_mix_transitions(
     prefer_tier: str = "flac_archive",
     limit: int = 200,
 ) -> dict[str, Any]:
-    """Lista todas las transiciones guardadas en SQLite hidratadas con ambas pistas."""
+    """Lista las transiciones guardadas en SQLite hidratadas con ambas pistas."""
     safe_limit = max(1, min(500, int(limit)))
     rows = con.execute(
         """
         SELECT
             id, from_track_id, to_track_id, out_point_sec, in_point_sec,
             crossfade_sec, curve_type, overlap_bars, transition_preset,
-            deck_a_curve_json, deck_b_curve_json, bass_swap, bpm_sync,
-            compatibility_score, notes, created_at, updated_at
+            deck_a_curve_json, deck_b_curve_json,
+            vocal_curve_a_json, vocal_curve_b_json,
+            bass_swap, bpm_sync, compatibility_score, notes, created_at, updated_at
         FROM mix_transitions
         ORDER BY updated_at DESC, id DESC
+        LIMIT ?;
+        """,
+        (safe_limit,),
+    ).fetchall()
+
+    saved_rows = con.execute(
+        """
+        SELECT
+            transition_id, from_track_id, to_track_id, out_sec, in_sec, bars,
+            volume_curve_a_json, volume_curve_b_json,
+            vocal_curve_a_json, vocal_curve_b_json,
+            bass_swap, updated_at
+        FROM saved_transitions
+        ORDER BY updated_at DESC, transition_id DESC
         LIMIT ?;
         """,
         (safe_limit,),
@@ -2346,6 +2662,9 @@ def list_mix_transitions(
     for r in rows:
         needed_ids.append(int(r["from_track_id"]))
         needed_ids.append(int(r["to_track_id"]))
+    for sr in saved_rows:
+        needed_ids.append(int(sr["from_track_id"]))
+        needed_ids.append(int(sr["to_track_id"]))
 
     tracks_by_id = _hydrate_tracks_by_ids(
         con,
@@ -2353,10 +2672,25 @@ def list_mix_transitions(
         active_eq=active_eq,
         prefer_tier=prefer_tier,
     )
-    items = [_format_mix_transition_row(r, tracks_by_id) for r in rows]
+    saved_by_pair: dict[tuple[int, int], int] = {
+        (int(sr["from_track_id"]), int(sr["to_track_id"])): int(sr["transition_id"])
+        for sr in saved_rows
+    }
+    items = [
+        _format_mix_transition_row(
+            r,
+            tracks_by_id,
+            saved_transition_id=saved_by_pair.get((int(r["from_track_id"]), int(r["to_track_id"]))),
+        )
+        for r in rows
+    ]
+    saved_items = [_format_saved_transition_row(sr, tracks_by_id) for sr in saved_rows]
+    if not items and saved_items:
+        items = saved_items
     return {
         "total": len(items),
         "items": items,
+        "saved_transitions": saved_items,
     }
 
 
@@ -2381,6 +2715,8 @@ def _is_exact_duplicate_mix_transition(
     transition_preset: str,
     deck_a_curve_json: str | None,
     deck_b_curve_json: str | None,
+    vocal_curve_a_json: str | None,
+    vocal_curve_b_json: str | None,
     bass_swap: bool,
     bpm_sync: bool,
     notes: str | None,
@@ -2394,6 +2730,8 @@ def _is_exact_duplicate_mix_transition(
     )
     row_curve_a = serialize_transition_curve(row["deck_a_curve_json"] if "deck_a_curve_json" in row_keys else None)
     row_curve_b = serialize_transition_curve(row["deck_b_curve_json"] if "deck_b_curve_json" in row_keys else None)
+    row_vocal_a = serialize_transition_curve(row["vocal_curve_a_json"] if "vocal_curve_a_json" in row_keys else None)
+    row_vocal_b = serialize_transition_curve(row["vocal_curve_b_json"] if "vocal_curve_b_json" in row_keys else None)
     return (
         abs(float(row["out_point_sec"]) - out_point_sec) <= _MIX_TRANSITION_TIME_TOLERANCE_SEC
         and abs(float(row["in_point_sec"]) - in_point_sec) <= _MIX_TRANSITION_TIME_TOLERANCE_SEC
@@ -2403,6 +2741,8 @@ def _is_exact_duplicate_mix_transition(
         and row_preset == transition_preset
         and row_curve_a == deck_a_curve_json
         and row_curve_b == deck_b_curve_json
+        and row_vocal_a == vocal_curve_a_json
+        and row_vocal_b == vocal_curve_b_json
         and bool(int(row["bass_swap"])) == bool(bass_swap)
         and bool(int(row["bpm_sync"])) == bool(bpm_sync)
         and _normalize_mix_notes(row["notes"]) == notes
@@ -2416,7 +2756,7 @@ def create_mix_transition(
     active_eq: EqProfileSpec,
     prefer_tier: str = "flac_archive",
 ) -> dict[str, Any]:
-    """Crea una transición en mix_transitions validando ambas pistas en 3FN (deduplica exactas)."""
+    """Guarda transición en saved_transitions (upsert por from_track_id) y mix_transitions."""
     from_id = int(payload["from_track_id"])
     to_id = int(payload["to_track_id"])
 
@@ -2433,7 +2773,7 @@ def create_mix_transition(
     if to_track is None:
         raise LookupError(f"Pista destino no encontrada: track_id={to_id}")
 
-    raw_bars = payload.get("overlap_bars")
+    raw_bars = payload.get("bars") if payload.get("bars") is not None else payload.get("overlap_bars")
     overlap_bars = 4 if raw_bars is None else int(raw_bars)
     if isinstance(raw_bars, bool) or overlap_bars not in VALID_OVERLAP_BARS:
         raise ValueError(f"overlap_bars inválido: {raw_bars}. Valores permitidos: 0, 2, 4, 8.")
@@ -2443,24 +2783,60 @@ def create_mix_transition(
     if transition_preset not in VALID_TRANSITION_PRESETS:
         raise ValueError(f"transition_preset inválido: {transition_preset}.")
 
-    deck_a_curve_json = serialize_transition_curve(payload.get("deck_a_curve_json"))
-    deck_b_curve_json = serialize_transition_curve(payload.get("deck_b_curve_json"))
+    deck_a_curve_json = serialize_transition_curve(
+        payload.get("volume_curve_a_json")
+        if payload.get("volume_curve_a_json") is not None
+        else payload.get("deck_a_curve_json")
+    )
+    deck_b_curve_json = serialize_transition_curve(
+        payload.get("volume_curve_b_json")
+        if payload.get("volume_curve_b_json") is not None
+        else payload.get("deck_b_curve_json")
+    )
+    vocal_curve_a_json = serialize_transition_curve(payload.get("vocal_curve_a_json"))
+    vocal_curve_b_json = serialize_transition_curve(payload.get("vocal_curve_b_json"))
 
-    out_point_sec = max(0.0, float(payload.get("out_point_sec", 0.0)))
-    in_point_sec = max(0.0, float(payload.get("in_point_sec", 0.0)))
-    crossfade_sec = max(0.0, min(60.0, float(payload.get("crossfade_sec", 8.0))))
+    raw_out = payload.get("out_sec") if payload.get("out_sec") is not None else payload.get("out_point_sec", 0.0)
+    raw_in = payload.get("in_sec") if payload.get("in_sec") is not None else payload.get("in_point_sec", 0.0)
+    out_point_sec = max(0.0, float(raw_out or 0.0))
+    in_point_sec = max(0.0, float(raw_in or 0.0))
+    if payload.get("crossfade_sec") is not None:
+        crossfade_sec = max(0.0, min(60.0, float(payload["crossfade_sec"])))
+    else:
+        from_bpm = (from_track.get("audio_features") or {}).get("bpm")
+        crossfade_sec = bars_to_seconds(from_bpm, overlap_bars)
     curve_type = str(payload.get("curve_type", "equal_power"))
     bass_swap_flag = bool(payload.get("bass_swap"))
     bpm_sync_flag = bool(payload.get("bpm_sync"))
     notes = _normalize_mix_notes(payload.get("notes"))
+
+    saved_rec = upsert_saved_transition(
+        con,
+        {
+            "from_track_id": from_id,
+            "to_track_id": to_id,
+            "out_sec": out_point_sec,
+            "in_sec": in_point_sec,
+            "bars": overlap_bars,
+            "volume_curve_a_json": deck_a_curve_json,
+            "volume_curve_b_json": deck_b_curve_json,
+            "vocal_curve_a_json": vocal_curve_a_json,
+            "vocal_curve_b_json": vocal_curve_b_json,
+            "bass_swap": bass_swap_flag,
+        },
+        active_eq=active_eq,
+        prefer_tier=prefer_tier,
+    )
+    saved_tr_id = int(saved_rec["transition_id"])
 
     existing_rows = con.execute(
         """
         SELECT
             id, from_track_id, to_track_id, out_point_sec, in_point_sec,
             crossfade_sec, curve_type, overlap_bars, transition_preset,
-            deck_a_curve_json, deck_b_curve_json, bass_swap, bpm_sync,
-            compatibility_score, notes, created_at, updated_at
+            deck_a_curve_json, deck_b_curve_json,
+            vocal_curve_a_json, vocal_curve_b_json,
+            bass_swap, bpm_sync, compatibility_score, notes, created_at, updated_at
         FROM mix_transitions
         WHERE from_track_id = ? AND to_track_id = ?
         ORDER BY updated_at DESC, id DESC;
@@ -2479,11 +2855,17 @@ def create_mix_transition(
             transition_preset=transition_preset,
             deck_a_curve_json=deck_a_curve_json,
             deck_b_curve_json=deck_b_curve_json,
+            vocal_curve_a_json=vocal_curve_a_json,
+            vocal_curve_b_json=vocal_curve_b_json,
             bass_swap=bass_swap_flag,
             bpm_sync=bpm_sync_flag,
             notes=notes,
         ):
-            formatted = _format_mix_transition_row(existing, tracks_by_id)
+            formatted = _format_mix_transition_row(
+                existing,
+                tracks_by_id,
+                saved_transition_id=saved_tr_id,
+            )
             formatted["duplicate"] = True
             return formatted
 
@@ -2501,10 +2883,11 @@ def create_mix_transition(
             INSERT INTO mix_transitions (
                 from_track_id, to_track_id, out_point_sec, in_point_sec,
                 crossfade_sec, curve_type, overlap_bars, transition_preset,
-                deck_a_curve_json, deck_b_curve_json, bass_swap, bpm_sync,
-                compatibility_score, notes, created_at, updated_at
+                deck_a_curve_json, deck_b_curve_json,
+                vocal_curve_a_json, vocal_curve_b_json,
+                bass_swap, bpm_sync, compatibility_score, notes, created_at, updated_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """,
             (
                 from_id,
@@ -2517,6 +2900,8 @@ def create_mix_transition(
                 transition_preset,
                 deck_a_curve_json,
                 deck_b_curve_json,
+                vocal_curve_a_json,
+                vocal_curve_b_json,
                 1 if bass_swap_flag else 0,
                 1 if bpm_sync_flag else 0,
                 compat_score,
@@ -2532,27 +2917,104 @@ def create_mix_transition(
         SELECT
             id, from_track_id, to_track_id, out_point_sec, in_point_sec,
             crossfade_sec, curve_type, overlap_bars, transition_preset,
-            deck_a_curve_json, deck_b_curve_json, bass_swap, bpm_sync,
-            compatibility_score, notes, created_at, updated_at
+            deck_a_curve_json, deck_b_curve_json,
+            vocal_curve_a_json, vocal_curve_b_json,
+            bass_swap, bpm_sync, compatibility_score, notes, created_at, updated_at
         FROM mix_transitions
         WHERE id = ?
         LIMIT 1;
         """,
         (new_id,),
     ).fetchone()
-    formatted = _format_mix_transition_row(row, tracks_by_id)
+    formatted = _format_mix_transition_row(
+        row,
+        tracks_by_id,
+        saved_transition_id=saved_tr_id,
+    )
     formatted["duplicate"] = False
     return formatted
 
 
-def delete_mix_transition(con: sqlite3.Connection, transition_id: int) -> bool:
-    """Elimina una transición guardada por ID. Devuelve True si existía."""
+def delete_mix_transition(
+    con: sqlite3.Connection,
+    transition_id: int,
+    *,
+    scope: str = "auto",
+) -> bool:
+    """Elimina una transición guardada por ID evitando borrados cruzados entre IDs divergentes."""
+    tid = int(transition_id)
+    normalized_scope = scope if scope in ("auto", "saved", "mix") else "auto"
     with con:
-        cur = con.execute(
-            "DELETE FROM mix_transitions WHERE id = ?;",
-            (int(transition_id),),
-        )
-    return cur.rowcount > 0
+        saved_row = con.execute(
+            "SELECT transition_id, from_track_id, to_track_id FROM saved_transitions WHERE transition_id = ? LIMIT 1;",
+            (tid,),
+        ).fetchone()
+        mix_row = con.execute(
+            "SELECT id, from_track_id, to_track_id FROM mix_transitions WHERE id = ? LIMIT 1;",
+            (tid,),
+        ).fetchone()
+
+        deleted_any = False
+
+        if normalized_scope == "saved":
+            if saved_row is not None:
+                cur_saved = con.execute(
+                    "DELETE FROM saved_transitions WHERE transition_id = ?;",
+                    (tid,),
+                )
+                deleted_any = deleted_any or (cur_saved.rowcount > 0)
+            return deleted_any
+
+        if normalized_scope == "mix":
+            if mix_row is not None:
+                cur_mix = con.execute(
+                    "DELETE FROM mix_transitions WHERE id = ?;",
+                    (tid,),
+                )
+                deleted_any = deleted_any or (cur_mix.rowcount > 0)
+                con.execute(
+                    "DELETE FROM saved_transitions WHERE from_track_id = ? AND to_track_id = ?;",
+                    (int(mix_row["from_track_id"]), int(mix_row["to_track_id"])),
+                )
+            return deleted_any
+
+        # scope == "auto":
+        if saved_row is not None and mix_row is not None:
+            same_source_track = int(saved_row["from_track_id"]) == int(mix_row["from_track_id"])
+            cur_saved = con.execute(
+                "DELETE FROM saved_transitions WHERE transition_id = ?;",
+                (tid,),
+            )
+            deleted_any = deleted_any or (cur_saved.rowcount > 0)
+            if same_source_track:
+                cur_mix = con.execute(
+                    "DELETE FROM mix_transitions WHERE id = ?;",
+                    (tid,),
+                )
+                deleted_any = deleted_any or (cur_mix.rowcount > 0)
+            return deleted_any
+
+        if saved_row is not None:
+            cur_saved = con.execute(
+                "DELETE FROM saved_transitions WHERE transition_id = ?;",
+                (tid,),
+            )
+            deleted_any = deleted_any or (cur_saved.rowcount > 0)
+            return deleted_any
+
+        if mix_row is not None:
+            cur_mix = con.execute(
+                "DELETE FROM mix_transitions WHERE id = ?;",
+                (tid,),
+            )
+            deleted_any = deleted_any or (cur_mix.rowcount > 0)
+            con.execute(
+                "DELETE FROM saved_transitions WHERE from_track_id = ? AND to_track_id = ?;",
+                (int(mix_row["from_track_id"]), int(mix_row["to_track_id"])),
+            )
+            return deleted_any
+
+    return deleted_any
 
 
 def detect_library_languages(

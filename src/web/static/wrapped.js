@@ -222,7 +222,7 @@
 
     if (el.subtitle) {
       const yearText = state.year === "all" ? "Todo el historial" : `Año ${state.year}`;
-      const scopeText = state.scope === "local" ? "Solo biblioteca local" : "Spotify + Biblioteca local";
+      const scopeText = state.scope === "local" ? "Solo biblioteca local" : "Historial importado + Biblioteca local";
       el.subtitle.textContent = `${yearText} · ${scopeText}`;
     }
   }
@@ -290,12 +290,9 @@
     const completionPct = Math.max(0, Math.min(100, Number(ov.completion_rate_pct ?? 0)));
     const skippedPlays = Number(ov.skipped_plays ?? 0);
     const completedPlays = Number(ov.completed_plays ?? 0);
-    const lufsPct = Math.max(0, Math.min(100, Number(ov.lufs_coverage_pct ?? 0)));
-    const lufsAnalyzed = Number(ov.lufs_analyzed_tracks ?? 0);
-    const localTotalTracks = Number(ov.total_tracks ?? 0);
-    const localPlays = Number(ov.local_plays ?? 0);
-    const externalPlays = Number(ov.external_plays ?? 0);
-    const localSharePct = validPlays > 0 ? Math.round((localPlays * 1000) / validPlays) / 10 : 0;
+    const listeningFillPct = validPlays > 0
+      ? Math.max(12, Math.min(100, Math.round((uniqueTracks * 100) / Math.max(1, validPlays))))
+      : 0;
 
     if (el.kpiGrid) {
       el.kpiGrid.innerHTML = `
@@ -317,7 +314,7 @@
         <article class="wrapped-kpi-card">
           <span class="wrapped-kpi-kicker">FAVORITAS EN BIBLIOTECA</span>
           <strong class="wrapped-kpi-val">♥ ${fmtInt(likedCount)}</strong>
-          <span class="wrapped-kpi-lbl">${fmtInt(localTotalTracks)} pistas locales disponibles</span>
+          <span class="wrapped-kpi-lbl">${fmtInt(Number(ov.total_tracks ?? 0))} pistas locales disponibles</span>
         </article>
       `;
     }
@@ -330,22 +327,17 @@
           id: "completion",
           title: "Escucha completa",
           pct: completionPct,
+          centerText: `${Math.round(completionPct)}%`,
           color: "#10B981",
           desc: `${fmtInt(completedPlays)} completas frente a ${fmtInt(skippedPlays)} saltadas.`,
         },
         {
-          id: "lufs",
-          title: "Normalización -18 LUFS",
-          pct: lufsPct,
+          id: "listening",
+          title: "Minutos / Pistas escuchadas",
+          pct: listeningFillPct,
+          centerText: fmtInt(uniqueTracks),
           color: "#38BDF8",
-          desc: `${fmtInt(lufsAnalyzed)} de ${fmtInt(localTotalTracks)} pistas locales calibradas.`,
-        },
-        {
-          id: "origin",
-          title: "Origen: Biblioteca local",
-          pct: localSharePct,
-          color: "#F59E0B",
-          desc: `${fmtInt(localPlays)} en local · ${fmtInt(externalPlays)} en historial Spotify.`,
+          desc: `${fmtDec(totalMinutes, 1)} min acumulados en ${fmtInt(uniqueTracks)} pistas distintas (${fmtInt(validPlays)} reprod.).`,
         },
       ];
 
@@ -355,7 +347,7 @@
           return `
             <article class="wrapped-donut-card">
               <div class="wrapped-donut-svg-wrap">
-                <svg class="wrapped-donut-svg" viewBox="0 0 120 120" aria-label="${escapeHtml(d.title)}: ${fmtDec(d.pct, 1)}%">
+                <svg class="wrapped-donut-svg" viewBox="0 0 120 120" aria-label="${escapeHtml(d.title)}: ${escapeHtml(d.centerText)}">
                   <circle cx="60" cy="60" r="${r}" fill="none" stroke="rgba(255,255,255,0.09)" stroke-width="10" />
                   <circle
                     class="wrapped-donut-ring-fill"
@@ -371,7 +363,7 @@
                     data-target-offset="${targetOffset.toFixed(2)}"
                     transform="rotate(-90 60 60)"
                   />
-                  <text x="60" y="64" text-anchor="middle" fill="#FFFFFF" font-size="18" font-weight="800">${Math.round(d.pct)}%</text>
+                  <text x="60" y="64" text-anchor="middle" fill="#FFFFFF" font-size="18" font-weight="800">${escapeHtml(d.centerText)}</text>
                 </svg>
               </div>
               <div class="wrapped-donut-meta">
@@ -1003,8 +995,14 @@
 
   function renderCamelotAndLufs(data) {
     if (!el.camelotLufs) return;
+    const ov = data.overview || {};
     const loud = data.lufs_summary || data.loudness_summary || {};
     const camelots = Array.isArray(data.camelot_distribution) ? data.camelot_distribution : [];
+    const lufsPct = Math.max(0, Math.min(100, Number(ov.lufs_coverage_pct ?? 0)));
+    const lufsAnalyzed = Number(ov.lufs_analyzed_tracks ?? 0);
+    const localTotalTracks = Number(ov.total_tracks ?? 0);
+    const localPlays = Number(ov.local_plays ?? 0);
+    const externalPlays = Number(ov.external_plays ?? 0);
 
     const avgLufs = loud.avg_lufs_integrated !== null && loud.avg_lufs_integrated !== undefined ? `${loud.avg_lufs_integrated} LUFS` : "—";
     const avgGain = loud.avg_gain_db !== null && loud.avg_gain_db !== undefined ? `${loud.avg_gain_db > 0 ? "+" : ""}${loud.avg_gain_db} dB` : "—";
@@ -1022,11 +1020,11 @@
       <div class="wrapped-lufs-box">
         <div class="wrapped-lufs-stat">
           <strong>${escapeHtml(avgLufs)}</strong>
-          <span>Sonoridad media (-18 LUFS obj.)</span>
+          <span>Sonoridad media (-18 LUFS obj.) · ${fmtInt(lufsAnalyzed)}/${fmtInt(localTotalTracks)} calibradas (${fmtDec(lufsPct, 0)}%)</span>
         </div>
         <div class="wrapped-lufs-stat">
           <strong>${escapeHtml(avgGain)}</strong>
-          <span>Ganancia media · ${fmtInt(loud.clipping_protected_count || 0)} anti-clipping</span>
+          <span>Ganancia media · ${fmtInt(loud.clipping_protected_count || 0)} anti-clipping · Origen: ${fmtInt(localPlays)} local / ${fmtInt(externalPlays)} historial externo</span>
         </div>
       </div>
       <div class="wrapped-camelot-grid">${camHtml}</div>
