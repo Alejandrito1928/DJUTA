@@ -1,14 +1,14 @@
 <div align="center">
 
-# DJUTA — Studio Local-First
+# DJUTA
 
-**Reproductor de escritorio, gestor de biblioteca musical, estudio de mezclas y analítica histórica sin GPU.**
+**Reproductor de escritorio, gestor de biblioteca musical, estudio de mezclas y analítica histórica que corre en tu PC sin depender de la nube ni de una GPU.**
 
 ![Python](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)
 ![SQLite](https://img.shields.io/badge/SQLite-3NF%20STRICT-003B57?style=flat-square&logo=sqlite&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Local%20Backend-009688?style=flat-square&logo=fastapi&logoColor=white)
 ![Web Audio](https://img.shields.io/badge/Web%20Audio%20API-0%20MB%20VRAM-8B1E3F?style=flat-square)
-![Architecture](https://img.shields.io/badge/Architecture-Local--First-1F2937?style=flat-square)
+![Architecture](https://img.shields.io/badge/Runs%20Locally-Offline--First-1F2937?style=flat-square)
 
 </div>
 
@@ -24,11 +24,11 @@
 
 ## ¿Qué hace diferente a DJUTA?
 
-- **Arquitectura Local-First (0 MB VRAM):** Toda la reproducción, ecualización de 3 bandas y motor de mezclas corre en tiempo real mediante **Web Audio API** y **SQLite**, sin modelos pesados ni dependencia de la nube.
-- **Reproductor con calidad de estudio:** Streaming local desde disco con peticiones HTTP Range (`206 Partial Content`), letras sincronizadas `.lrc`, normalización de volumen a `-18 LUFS` y navegación continua con historial.
-- **Mix Studio (Dual Deck):** Sincronización por **BPM** y rueda armónica **Camelot**, *Bass Swap* automático y editor visual de curvas de transición para probar mezclas entre dos pistas.
-- **Inspector de Géneros e Idioma en lote:** Filtrado instantáneo (`Sin género`, `Sin idioma`), edición masiva unificada, historial de **Deshacer** en sesión, detección offline de idiomas (`ES`, `EN`, `PT`, `IT`, `FR`, `JA`, `MULTI`, `INST`) y enriquecimiento incremental en tandas de 50 vía MusicBrainz e iTunes.
-- **Wrapped Histórico:** Visualización de hábitos de escucha, horas activas y distribución por idiomas unificando el historial previo con las reproducciones locales sin contaminar los contadores de mantenimiento.
+- **Todo en tu equipo, sin consumo pesado:** La reproducción, la ecualización y las mezclas funcionan en el momento con **Web Audio API** y **SQLite**, sin usar VRAM ni requerir servicios pesados en la nube.
+- **Reproductor con calidad de estudio:** Reproducción fluida desde tus carpetas locales con soporte HTTP Range (`206 Partial Content`), letras sincronizadas `.lrc`, volumen equilibrado a `-18 LUFS` e historial continuo.
+- **Mix Studio (Dual Deck):** Sincronización por **BPM** y clave armónica **Camelot**, *Bass Swap* automático y editor visual de curvas de transición para probar cambios entre canciones.
+- **Inspector de Géneros e Idioma en lote:** Filtros rápidos (`Sin género`, `Sin idioma`), edición masiva, **Deshacer** en sesión, detección sin conexión de idiomas (`ES`, `EN`, `PT`, `IT`, `FR`, `JA`, `MULTI`, `INST`) y consulta por lotes de 50 en MusicBrainz e iTunes.
+- **Wrapped Histórico:** Resumen de tus hábitos de escucha, horas activas y distribución por idiomas uniendo tu historial previo con las reproducciones locales sin mezclar el mantenimiento de archivos.
 
 ---
 
@@ -48,7 +48,7 @@
 
 ### 1. Clonar e instalar dependencias mínimas
 ```bash
-git clone [https://github.com/Alejandrito1928/DJUTA.git](https://github.com/Alejandrito1928/DJUTA.git)
+git clone https://github.com/Alejandrito1928/DJUTA.git
 cd DJUTA
 pip install -r requirements.txt
 ```
@@ -60,7 +60,7 @@ python organize_library.py
 python -m src.cli scan-library
 ```
 
-### 3. Enriquecer géneros e idiomas (opcional, incremental en lotes de 50)
+### 3. Enriquecer géneros e idiomas (opcional, en lotes de 50)
 ```bash
 python -m src.cli enrich-library --batch-size 50 --all-batches
 ```
@@ -83,25 +83,26 @@ python -m unittest discover -s tests -v
 ```text
 DJUTA/
 ├── DJUTA.pyw                  # Lanzador gráfico nativo para Windows
-├── organize_library.py        # Normalizador y organizador de carpetas locales
-├── requirements.txt           # Dependencias ligeras del proyecto
+├── organize_library.py        # Organizador de carpetas locales
+├── requirements.txt           # Dependencias mínimas del proyecto
 ├── docs/
-│   ├── APRENDIZAJE.md         # Documentación técnica de arquitectura, SQLite y APIs
-│   ├── schema_3fn.sql         # Esquema relacional STRICT en SQLite (3FN)
+│   ├── APRENDIZAJE.md         # Notas de diseño, SQLite y consultas externas
+│   ├── schema_3fn.sql         # Esquema de base de datos en SQLite (3FN)
 │   └── screenshots/           # Capturas de muestra de la interfaz
 ├── src/
-│   ├── analytics/             # Detección de idioma, normalización de géneros y Wrapped
-│   ├── core/                  # Gestión de conexión SQLite, migraciones y filtros activos
-│   ├── desktop/               # Ventana nativa (PyWebView) y ciclo de vida del servidor
-│   └── web/                   # Endpoints REST (routes.py), repositorio SQL y UI Vanilla JS/CSS
-└── tests/                     # Batería de pruebas unitarias herméticas
+│   ├── analytics/             # Idiomas, géneros y Wrapped
+│   ├── core/                  # Base de datos, migraciones y filtros activos
+│   ├── desktop/               # Ventana de escritorio y servidor local
+│   └── web/                   # Rutas, consultas SQL e interfaz web
+└── tests/                     # Pruebas unitarias
 ```
 
-Para profundizar en las decisiones de ingeniería, manejo de límites de API (`HTTP 429`) y diseño de base de datos, consulta **[docs/APRENDIZAJE.md](docs/APRENDIZAJE.md)**.
+Para ver los detalles de diseño de la base de datos y cómo se gestionan los límites de consulta en APIs externas, revisa **[docs/APRENDIZAJE.md](docs/APRENDIZAJE.md)** (asegúrate de tener ese archivo creado y subido al repositorio para que el enlace abra sin error).
 
 ---
 
 ## Aviso legal, propiedad intelectual y responsabilidad
 
-- **Derechos de autor y uso de música:** Este repositorio distribuye **exclusivamente código fuente y documentación**. No incluye ni aloja archivos de audio, letras sincronizadas, carátulas ni bases de datos personales (`library/` y `data/` están excluidos mediante `.gitignore`). El autor gestiona su colección musical personal de forma legal, y cada usuario que clone o utilice este software es el único responsable de contar con los derechos y licencias correspondientes sobre los archivos que incorpore en su entorno local.
-- **Aviso sobre el nombre del proyecto (`DJUTA`):** El nombre **DJUTA** es un homenaje personal y creativo inspirado en el personaje **Uta** de la obra *One Piece*. Este es un proyecto de software independiente, educativo y sin fines de lucro; no está afiliado, patrocinado, autorizado ni respaldado por Eiichiro Oda, Shueisha, Toei Animation ni por ninguna plataforma o servicio musical de terceros.
+- **Derechos de autor y uso de música:** Este repositorio incluye **únicamente código fuente y documentación**. No contiene archivos de audio, letras sincronizadas, carátulas ni historiales personales (`library/` y `data/` están ignorados en Git). El autor gestiona su colección musical personal de forma legal, y cada usuario es responsable de contar con los derechos o permisos correspondientes sobre los archivos que use en su equipo.
+- **Carátulas y metadatos en capturas:** Las portadas y nombres de artistas visibles en las capturas de muestra pertenecen a sus respectivos titulares de derechos de autor y marcas registradas, y se muestran solo para ilustrar el funcionamiento de la interfaz.
+- **Aviso sobre el nombre del proyecto (`DJUTA`):** El nombre **DJUTA** es un homenaje personal y creativo inspirado en el personaje **Uta** de *One Piece*. Es un proyecto independiente, educativo y sin fines de lucro; no tiene afiliación, patrocinio ni respaldo oficial de Eiichiro Oda, Shueisha, Toei Animation ni de ninguna plataforma o servicio musical.
