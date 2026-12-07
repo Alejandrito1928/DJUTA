@@ -280,6 +280,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Ruta base MEDIA_ROOT desde la cual leer archivos .lrc.",
     )
 
+    p_backfill_hist = sub.add_parser(
+        "backfill-history-languages",
+        parents=[common],
+        help="Clasifica 100 %% offline pistas históricas sin idioma (artista dominante + heurística de título).",
+    )
+    p_backfill_hist.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Simula la clasificación sin escribir cambios en la base de datos.",
+    )
+
     p_enrich = sub.add_parser(
         "enrich-library",
         parents=[common],
@@ -884,6 +895,23 @@ def main(argv: list[str] | None = None) -> int:
                 f"| detectadas={res_lang['updated']} "
                 f"| instrumental={res_lang['instrumental_detected']} "
                 f"| pendientes_restantes={res_lang['remaining_pending']}"
+            )
+            return 0
+
+        if args.command == "backfill-history-languages":
+            from src.web.repository import backfill_history_languages
+
+            res_hist = backfill_history_languages(con, dry_run=bool(args.dry_run))
+            mode_lbl = "BACKFILL-HISTORIA DRY-RUN" if res_hist["dry_run"] else "BACKFILL-HISTORIA OK"
+            langs_str = ", ".join(f"{k}={v}" for k, v in res_hist["by_language"].items()) or "ninguno"
+            lm = res_hist["local_maintenance"]
+            print(
+                f"{mode_lbl} | pendientes={res_hist['historical_unknown_before']} "
+                f"| clasificadas={res_hist['updated']} "
+                f"(artista={res_hist['updated_by_artist']}, titulo={res_hist['updated_by_title']}) "
+                f"| sin_clasificar={res_hist['still_unknown']} "
+                f"| idiomas=[{langs_str}] "
+                f"| library_pendientes_idioma={lm['missing_language_count']}/{lm['local_tracks_total']}"
             )
             return 0
 

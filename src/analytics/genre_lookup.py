@@ -481,6 +481,57 @@ def lookup_genres_for_track(
     )
 
 
+def resolve_local_artist_majority_genres(
+    con: sqlite3.Connection,
+    *,
+    artist_id: int | None = None,
+    artist_name: str | None = None,
+    exclude_track_id: int | None = None,
+) -> tuple[str, ...]:
+    """Devuelve el género mayoritario de otras pistas locales del mismo artista primario."""
+    local_sql = active_local_track_sql("t")
+    clauses: list[str] = [
+        local_sql,
+        "ta.artist_role = 'primary'",
+        "lower(g.genre_name) != 'otro'",
+    ]
+    params: list[Any] = []
+
+    if exclude_track_id is not None and int(exclude_track_id) > 0:
+        clauses.append("t.track_id != ?")
+        params.append(int(exclude_track_id))
+
+    if artist_id is not None and int(artist_id) > 0:
+        clauses.append("ta.artist_id = ?")
+        params.append(int(artist_id))
+    else:
+        clean_name = str(artist_name or "").strip()
+        if not clean_name or clean_name.lower() == "unknown artist":
+            return ()
+        clauses.append("lower(ar.canonical_name) = lower(?)")
+        params.append(clean_name)
+
+    where_sql = " AND ".join(clauses)
+    row = con.execute(
+        f"""
+        SELECT g.genre_name, COUNT(DISTINCT t.track_id) AS cnt
+        FROM track_artists ta
+        JOIN artists ar ON ar.artist_id = ta.artist_id
+        JOIN tracks t ON t.track_id = ta.track_id
+        JOIN track_genres tg ON tg.track_id = t.track_id
+        JOIN genres g ON g.genre_id = tg.genre_id
+        WHERE {where_sql}
+        GROUP BY g.genre_id
+        ORDER BY cnt DESC, lower(g.genre_name) ASC, g.genre_id ASC
+        LIMIT 1;
+        """,
+        tuple(params),
+    ).fetchone()
+    if row is None or not row[0]:
+        return ()
+    return (str(row[0]),)
+
+
 def auto_tag_tracks_genres(
     con: sqlite3.Connection,
     *,
@@ -563,6 +614,14 @@ def auto_tag_tracks_genres(
             t.track_id,
             t.canonical_title,
             COALESCE(t.language, 'unknown') AS language,
+            (
+                SELECT ar.artist_id
+                FROM track_artists ta
+                JOIN artists ar ON ar.artist_id = ta.artist_id
+                WHERE ta.track_id = t.track_id AND ta.artist_role = 'primary'
+                ORDER BY ta.billing_order ASC, ar.artist_id ASC
+                LIMIT 1
+            ) AS primary_artist_id,
             COALESCE((
                 SELECT ar.canonical_name
                 FROM track_artists ta
@@ -596,6 +655,7 @@ def auto_tag_tracks_genres(
 
     processed = 0
     tagged = 0
+    artist_fallback_tagged = 0
     skipped_no_match = 0
     network_errors = 0
     updated_tracks: list[dict[str, Any]] = []
@@ -612,6 +672,8 @@ def auto_tag_tracks_genres(
             chunk_processed += 1
             tid = int(row["track_id"])
             title = str(row["canonical_title"] or "")
+            artist_id_raw = row["primary_artist_id"]
+            artist_id = int(artist_id_raw) if artist_id_raw is not None else None
             artist = str(row["primary_artist"] or "")
             track_lang = str(row["language"] or "unknown")
 
@@ -627,6 +689,26 @@ def auto_tag_tracks_genres(
                 max_retries=max_retries,
                 retry_backoff_s=retry_backoff_s,
             )
+
+            if not outcome.genres and not outcome.network_error:
+                has_existing = con.execute(
+                    "SELECT 1 FROM track_genres WHERE track_id = ? LIMIT 1;",
+                    (tid,),
+                ).fetchone()
+                if has_existing is None:
+                    fallback_genres = resolve_local_artist_majority_genres(
+                        con,
+                        artist_id=artist_id,
+                        artist_name=artist,
+                        exclude_track_id=tid,
+                    )
+                    if fallback_genres:
+                        outcome = GenreLookupOutcome(
+                            genres=fallback_genres,
+                            source="local_artist_fallback",
+                            raw_tags=(),
+                            network_error=None,
+                        )
 
             if not outcome.genres:
                 if outcome.network_error:
@@ -679,6 +761,8 @@ def auto_tag_tracks_genres(
                 )
 
             tagged += 1
+            if outcome.source == "local_artist_fallback":
+                artist_fallback_tagged += 1
             chunk_tagged += 1
             updated_tracks.append(
                 {
@@ -722,6 +806,7 @@ def auto_tag_tracks_genres(
         "status": "ok",
         "processed": processed,
         "tagged": tagged,
+        "artist_fallback_tagged": artist_fallback_tagged,
         "skipped_no_match": skipped_no_match,
         "network_errors": network_errors,
         "updated_tracks": updated_tracks,

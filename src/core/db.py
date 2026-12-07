@@ -194,7 +194,7 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
         "tracks": (
             ("cover_hash", "TEXT REFERENCES cover_artworks(cover_hash) ON DELETE SET NULL"),
             ("macro_genre_slug", "TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL"),
-            ("language", "TEXT NOT NULL DEFAULT 'unknown' CHECK (language IN ('es', 'en', 'pt', 'ja', 'instrumental', 'unknown'))"),
+            ("language", "TEXT NOT NULL DEFAULT 'unknown' CHECK (language IN ('es', 'en', 'pt', 'ja', 'it', 'fr', 'multi', 'instrumental', 'unknown'))"),
         ),
         "genres": (
             ("macro_genre_slug", "TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL"),
@@ -223,6 +223,93 @@ def _apply_idempotent_migrations(con: sqlite3.Connection) -> None:
         for col_name, col_ddl in columns:
             if col_name not in present:
                 con.execute(f"ALTER TABLE {table_name} ADD COLUMN {col_name} {col_ddl};")
+
+    _migrate_tracks_language_check(con)
+
+
+def _migrate_tracks_language_check(con: sqlite3.Connection) -> None:
+    """Amplía idempotente el CHECK de tracks.language para soportar it/fr/multi."""
+    row = con.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'tracks';"
+    ).fetchone()
+    if row is None or not row[0]:
+        return
+    table_sql = str(row[0])
+    present_cols = _existing_columns(con, "tracks")
+    if "language" not in present_cols:
+        return
+    if all(f"'{code}'" in table_sql for code in ("it", "fr", "multi")):
+        return
+
+    index_sqls = [
+        str(r[0])
+        for r in con.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'tracks' AND sql IS NOT NULL;"
+        ).fetchall()
+        if r[0]
+    ]
+    target_cols = (
+        "track_id",
+        "canonical_title",
+        "original_release_year",
+        "duration_ms_canonical",
+        "language_code",
+        "language",
+        "cover_hash",
+        "macro_genre_slug",
+        "is_instrumental",
+        "is_explicit",
+        "media_kind",
+        "exclude_from_wrapped",
+        "created_at_utc",
+    )
+    common_cols = [c for c in target_cols if c in present_cols]
+    cols_csv = ", ".join(common_cols)
+
+    con.commit()
+    con.execute("PRAGMA foreign_keys = OFF;")
+    con.execute("PRAGMA legacy_alter_table = ON;")
+    try:
+        con.execute("BEGIN IMMEDIATE;")
+        con.execute("DROP TABLE IF EXISTS tracks_new;")
+        con.execute(
+            """
+            CREATE TABLE tracks_new (
+                track_id                INTEGER PRIMARY KEY,
+                canonical_title         TEXT NOT NULL,
+                original_release_year   INTEGER CHECK (original_release_year IS NULL OR (original_release_year BETWEEN 1500 AND 2100)),
+                duration_ms_canonical   INTEGER CHECK (duration_ms_canonical IS NULL OR duration_ms_canonical > 0),
+                language_code           TEXT,
+                language                TEXT NOT NULL DEFAULT 'unknown'
+                                        CHECK (language IN ('es', 'en', 'pt', 'ja', 'it', 'fr', 'multi', 'instrumental', 'unknown')),
+                cover_hash              TEXT REFERENCES cover_artworks(cover_hash) ON DELETE SET NULL,
+                macro_genre_slug        TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL,
+                is_instrumental         INTEGER NOT NULL DEFAULT 0 CHECK (is_instrumental IN (0, 1)),
+                is_explicit             INTEGER NOT NULL DEFAULT 0 CHECK (is_explicit IN (0, 1)),
+                media_kind              TEXT NOT NULL DEFAULT 'music'
+                                        CHECK (media_kind IN ('music', 'podcast_episode', 'audiobook', 'ambient_noise')),
+                exclude_from_wrapped    INTEGER NOT NULL DEFAULT 0 CHECK (exclude_from_wrapped IN (0, 1)),
+                created_at_utc          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+            ) STRICT;
+            """
+        )
+        con.execute(f"INSERT INTO tracks_new ({cols_csv}) SELECT {cols_csv} FROM tracks;")
+        con.execute("DROP TABLE tracks;")
+        con.execute("ALTER TABLE tracks_new RENAME TO tracks;")
+        for idx_sql in index_sqls:
+            con.execute(idx_sql)
+        con.commit()
+    except Exception:
+        if con.in_transaction:
+            con.rollback()
+        raise
+    finally:
+        con.execute("PRAGMA legacy_alter_table = OFF;")
+        con.execute("PRAGMA foreign_keys = ON;")
+
+    fk_errors = con.execute("PRAGMA foreign_key_check;").fetchall()
+    if fk_errors:
+        raise RuntimeError(f"Error de integridad referencial tras migrar tracks.language: {fk_errors}")
 
 
 def _upgrade_embedded_synced_lyrics(con: sqlite3.Connection) -> None:

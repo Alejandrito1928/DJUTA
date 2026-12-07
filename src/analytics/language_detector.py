@@ -5,14 +5,30 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
-VALID_LANGUAGES: tuple[str, ...] = ("es", "en", "pt", "ja", "instrumental", "unknown")
+VALID_LANGUAGES: tuple[str, ...] = ("es", "en", "pt", "ja", "it", "fr", "multi", "instrumental", "unknown")
 VALID_LANGUAGES_SET: frozenset[str] = frozenset(VALID_LANGUAGES)
-LANGUAGE_ALIASES: dict[str, str] = {"inst": "instrumental"}
+LANGUAGE_ALIASES: dict[str, str] = {
+    "inst": "instrumental",
+    "italiano": "it",
+    "italian": "it",
+    "frances": "fr",
+    "francés": "fr",
+    "french": "fr",
+    "japones": "ja",
+    "japonés": "ja",
+    "japanese": "ja",
+    "multilingue": "multi",
+    "multilingüe": "multi",
+    "multilingual": "multi",
+}
 LANGUAGE_BADGE_CODES: dict[str, str] = {
     "es": "ES",
     "en": "EN",
     "pt": "PT",
     "ja": "JA",
+    "it": "IT",
+    "fr": "FR",
+    "multi": "MULTI",
     "instrumental": "INST",
 }
 
@@ -46,7 +62,14 @@ _INSTRUMENTAL_GENRE_TOKENS: tuple[str, ...] = (
     "modern classical",
     "ambient",
 )
-_WORD_RE = re.compile(r"[A-Za-záéíóúüñçãõâêôàÁÉÍÓÚÜÑÇÃÕÂÊÔÀ']+")
+_WORD_RE = re.compile(
+    r"[A-Za-záéíóúüñçãõâêôàèìòùîûëïœæÁÉÍÓÚÜÑÇÃÕÂÊÔÀÈÌÒÙÎÛËÏŒÆ']+"
+)
+_EDITION_SUFFIX_RE = re.compile(
+    r"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with|remaster(?:ed)?|live|radio\s+edit|original\s+mix|deluxe|version|ver\.|bonus\s+track|acoustic|remix|edit|mono|stereo)\b[^\)\]]*[\)\]]",
+    re.IGNORECASE,
+)
+_FEAT_TAIL_STRIP_RE = re.compile(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", re.IGNORECASE)
 
 _ES_STOPWORDS: frozenset[str] = frozenset({
     "el", "la", "los", "las", "un", "una", "unos", "unas", "de", "del", "al",
@@ -108,6 +131,100 @@ _PT_DISTINCTIVE: frozenset[str] = frozenset({
     "no", "na", "nos", "nas", "eu", "só", "hoje",
 })
 
+_IT_STOPWORDS: frozenset[str] = frozenset({
+    "il", "lo", "la", "i", "gli", "le", "un", "una", "uno", "di", "del",
+    "della", "delle", "dei", "degli", "nel", "nella", "nelle", "nei", "negli",
+    "sul", "sulla", "con", "per", "tra", "fra", "che", "chi", "come", "quando",
+    "dove", "perché", "io", "tu", "lui", "lei", "noi", "voi", "loro", "mi",
+    "ti", "ci", "vi", "mio", "mia", "tuo", "tua", "suo", "sua", "nostro",
+    "nostra", "è", "sono", "sei", "siamo", "era", "sarà", "ho", "hai", "ha",
+    "abbiamo", "non", "ma", "più", "tutto", "tutta", "tutti", "sempre", "mai",
+    "adesso", "ora", "oggi", "notte", "giorno", "amore", "cuore", "vita",
+    "senza", "questo", "questa", "quello", "quella", "anche", "ancora", "cosa",
+})
+
+_IT_DISTINCTIVE: frozenset[str] = frozenset({
+    "il", "gli", "della", "delle", "degli", "nel", "nella", "nelle", "perché",
+    "noi", "voi", "loro", "mio", "mia", "nostro", "nostra", "sono", "sei",
+    "siamo", "abbiamo", "più", "tutto", "tutti", "sempre", "cuore", "notte",
+    "questo", "questa", "quello", "quella", "anche", "ancora", "senza",
+})
+
+_FR_STOPWORDS: frozenset[str] = frozenset({
+    "le", "la", "les", "un", "une", "des", "du", "de", "et", "ou", "mais",
+    "donc", "dans", "sur", "sous", "avec", "sans", "pour", "par", "chez",
+    "que", "qui", "quoi", "quand", "où", "pourquoi", "comment", "je", "tu",
+    "il", "elle", "nous", "vous", "ils", "elles", "on", "mon", "ma", "mes",
+    "ton", "ta", "tes", "son", "sa", "ses", "notre", "votre", "leur",
+    "est", "suis", "es", "sommes", "êtes", "sont", "ai", "as", "a", "avons",
+    "avez", "ont", "ne", "pas", "plus", "jamais", "toujours", "tout", "toute",
+    "tous", "rien", "ici", "maintenant", "aujourd'hui", "nuit", "jour",
+    "amour", "cœur", "coeur", "vie", "c'est", "j'ai", "l'amour", "d'un",
+    "d'une", "n'est", "qu'il", "qu'on", "très", "bien", "aussi", "être",
+})
+
+_FR_DISTINCTIVE: frozenset[str] = frozenset({
+    "les", "des", "dans", "avec", "pour", "chez", "je", "nous", "vous",
+    "ils", "elles", "mon", "mes", "notre", "votre", "leur", "suis",
+    "sommes", "sont", "avons", "pas", "jamais", "toujours", "c'est", "j'ai",
+    "l'amour", "n'est", "qu'on", "cœur", "coeur", "très", "aussi", "aujourd'hui",
+})
+
+# Conjuntos estrictamente disjuntos para heurística conservadora de título (sin falsos positivos)
+_TITLE_LANG_FUNC_WORDS: dict[str, frozenset[str]] = {
+    "es": frozenset({
+        "qué", "cómo", "cuándo", "dónde", "quién", "porqué", "porque",
+        "estoy", "estás", "están", "tengo", "tienes", "quiero", "quieres",
+        "contigo", "conmigo", "siempre", "nunca", "corazón", "mañana",
+        "después", "mientras", "cuando", "quien", "aquel", "aquella",
+        "nosotros", "ustedes", "ellos", "ellas", "nuestra", "nuestro",
+        "nuestros", "nuestras", "hacia", "desde", "sobre", "entre",
+        "también", "además", "todavía", "todavia", "pero", "muy",
+    }),
+    "en": frozenset({
+        "the", "and", "with", "from", "without", "about", "through", "between",
+        "you", "your", "they", "their", "them", "we're", "you're", "i'm",
+        "it's", "don't", "didn't", "can't", "won't", "would", "could",
+        "should", "what", "when", "where", "why", "who", "which", "never",
+        "always", "because", "before", "after", "into", "until", "while",
+        "every", "nothing", "everything", "something", "someone", "tonight",
+        "forever", "heart", "night", "love",
+    }),
+    "pt": frozenset({
+        "você", "voce", "vocês", "voces", "não", "nao", "saudade", "saudades",
+        "minha", "meus", "minhas", "nosso", "nossa", "também", "tambem",
+        "então", "entao", "coração", "coracao", "ainda", "agora",
+        "aqui", "gente", "jeito", "tudo", "muito", "muita", "muitos",
+        "muitas", "tenho", "quero", "estão", "estao", "são", "sao", "pra",
+        "comigo", "ninguém", "ninguem", "alguém", "alguem",
+    }),
+    "fr": frozenset({
+        "c'est", "j'ai", "n'est", "l'amour", "d'un", "d'une", "qu'il",
+        "qu'on", "avec", "dans", "pour", "chez", "sous", "après", "avant",
+        "jamais", "toujours", "aujourd'hui", "maintenant", "pourquoi",
+        "comment", "nous", "vous", "ils", "elles", "leur", "leurs",
+        "notre", "votre", "suis", "sommes", "êtes", "sont", "avons",
+        "cœur", "coeur", "très", "tres", "aussi", "rien", "tout", "tous",
+        "quelque", "encore", "monde", "petit", "petite",
+    }),
+    "it": frozenset({
+        "perché", "perche", "della", "delle", "degli", "nella", "nelle",
+        "negli", "sulla", "sulle", "questo", "questa", "questi", "queste",
+        "quello", "quella", "ancora", "adesso", "oggi", "cuore",
+        "notte", "giorno", "senza", "abbiamo", "siamo", "sono", "nostro",
+        "nostra", "vostro", "vostra", "loro", "anche", "tutto", "tutti",
+        "tutte", "niente", "nulla", "cosa", "quando", "dove", "come",
+    }),
+}
+
+_TITLE_HIGH_CONF_SINGLE: dict[str, frozenset[str]] = {
+    "es": frozenset({"qué", "cómo", "corazón", "contigo", "conmigo", "mañana", "después"}),
+    "en": frozenset({"the", "don't", "didn't", "can't", "won't", "i'm", "you're", "we're", "it's", "tonight", "forever"}),
+    "pt": frozenset({"você", "vocês", "não", "saudade", "saudades", "coração", "ninguém", "alguém"}),
+    "fr": frozenset({"c'est", "j'ai", "n'est", "l'amour", "aujourd'hui", "pourquoi", "toujours", "jamais"}),
+    "it": frozenset({"perché", "della", "nella", "questo", "questa", "cuore", "abbiamo", "adesso"}),
+}
+
 
 def try_normalize_language_code(raw: str | None) -> str | None:
     """Normaliza códigos/alias de idioma ('INST' -> 'instrumental') o devuelve None si es inválido."""
@@ -143,7 +260,6 @@ def _strip_lrc_markup(text: str) -> str:
 def _is_pure_instrumental_lyrics(lyrics_no_ts: str) -> bool:
     if not lyrics_no_ts:
         return False
-    # Limpiar símbolos decorativos en bordes y colapsar espacios
     collapsed = _DECORATIVE_CHARS_RE.sub(" ", lyrics_no_ts).strip().lower()
     if not collapsed:
         return False
@@ -178,8 +294,8 @@ def _count_japanese_chars(text: str) -> tuple[int, int, int]:
 
 
 def _score_latin_language(tokens: list[str], raw_text: str) -> tuple[str, float, int]:
-    scores: dict[str, float] = {"es": 0.0, "en": 0.0, "pt": 0.0}
-    hits: dict[str, int] = {"es": 0, "en": 0, "pt": 0}
+    scores: dict[str, float] = {"es": 0.0, "en": 0.0, "pt": 0.0, "it": 0.0, "fr": 0.0}
+    hits: dict[str, int] = {"es": 0, "en": 0, "pt": 0, "it": 0, "fr": 0}
 
     for tok in tokens:
         if tok in _ES_STOPWORDS:
@@ -191,14 +307,31 @@ def _score_latin_language(tokens: list[str], raw_text: str) -> tuple[str, float,
         if tok in _PT_STOPWORDS:
             hits["pt"] += 1
             scores["pt"] += 2.5 if tok in _PT_DISTINCTIVE else 1.0
+        if tok in _IT_STOPWORDS:
+            hits["it"] += 1
+            scores["it"] += 2.5 if tok in _IT_DISTINCTIVE else 1.0
+        if tok in _FR_STOPWORDS:
+            hits["fr"] += 1
+            scores["fr"] += 2.5 if tok in _FR_DISTINCTIVE else 1.0
 
     # Pistas ortográficas fuertes propias de cada idioma
     if any(ch in raw_text for ch in ("ñ", "Ñ", "¿", "¡")):
         scores["es"] += 4.0
         hits["es"] += 1
-    if any(ch in raw_text for ch in ("ã", "õ", "ç", "Ã", "Õ", "Ç")):
+    if any(ch in raw_text for ch in ("ã", "õ", "Ã", "Õ")):
         scores["pt"] += 4.0
         hits["pt"] += 1
+    elif any(ch in raw_text for ch in ("ç", "Ç")):
+        if scores["fr"] > scores["pt"]:
+            scores["fr"] += 2.5
+            hits["fr"] += 1
+        else:
+            scores["pt"] += 3.5
+            hits["pt"] += 1
+    if any(ch in raw_text for ch in ("œ", "Œ", "û", "Û", "ê", "Ê", "à", "À")) and scores["fr"] >= scores["pt"]:
+        scores["fr"] += 2.0
+    if any(ch in raw_text for ch in ("ì", "Ì", "ò", "Ò")) and scores["it"] > 0:
+        scores["it"] += 2.0
 
     ranked = sorted(scores.items(), key=lambda kv: (-kv[1], -hits[kv[0]], kv[0]))
     best_lang, best_score = ranked[0]
@@ -226,7 +359,7 @@ def detect_track_language(
     genres: Iterable[str] | None = None,
     lrc_lang_meta: str | None = None,
 ) -> str:
-    """Detecta idioma determinista offline ('es','en','pt','ja','instrumental','unknown')."""
+    """Detecta idioma determinista offline ('es','en','pt','ja','it','fr','instrumental','unknown')."""
     _ = artist  # Reservado sin inventar idioma por nombre de artista
     lyrics_no_ts = _strip_lrc_timestamps_and_meta(lyrics_text or "").strip()
 
@@ -268,5 +401,61 @@ def detect_track_language(
 
     if is_instrumental_hint or _has_instrumental_genre_hint(genres):
         return "instrumental"
+
+    return "unknown"
+
+
+def detect_language_from_title_conservative(title: str | None) -> str:
+    """Heurística conservadora 100 % offline sobre el título de pista (para backfill histórico)."""
+    raw = str(title or "").strip()
+    if not raw:
+        return "unknown"
+
+    kana, kanji, _ = _count_japanese_chars(raw)
+    if kana >= 1 or kanji >= 2:
+        return "ja"
+
+    if _INSTRUMENTAL_MARKER_RE.search(raw):
+        return "instrumental"
+
+    cleaned = _EDITION_SUFFIX_RE.sub(" ", raw)
+    cleaned = _FEAT_TAIL_STRIP_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip() or raw
+
+    has_es_chars = any(ch in cleaned for ch in ("ñ", "Ñ", "¿", "¡"))
+    has_pt_chars = any(ch in cleaned for ch in ("ã", "õ", "Ã", "Õ"))
+    has_cedilla = any(ch in cleaned for ch in ("ç", "Ç"))
+
+    if has_es_chars and not has_pt_chars:
+        return "es"
+    if has_pt_chars and not has_es_chars:
+        return "pt"
+
+    tokens = [m.group(0).lower() for m in _WORD_RE.finditer(cleaned)]
+    if has_cedilla and not has_es_chars:
+        fr_clues = {"c'est", "j'ai", "avec", "dans", "pour", "les", "des", "une", "mon", "je", "vous", "nous"}
+        if any(tok in fr_clues or tok.startswith(("l'", "d'", "n'", "qu'")) for tok in tokens):
+            return "fr"
+        return "pt"
+
+    if len(tokens) < 2:
+        return "unknown"
+
+    matched_langs: dict[str, list[str]] = {}
+    for lang, vocab in _TITLE_LANG_FUNC_WORDS.items():
+        hits = [tok for tok in tokens if tok in vocab]
+        if hits:
+            matched_langs[lang] = hits
+
+    if len(matched_langs) != 1:
+        return "unknown"
+
+    only_lang, lang_hits = next(iter(matched_langs.items()))
+    if len(lang_hits) >= 2:
+        return only_lang
+
+    high_conf = _TITLE_HIGH_CONF_SINGLE.get(only_lang, frozenset())
+    if lang_hits[0] in high_conf and len(tokens) >= 2:
+        return only_lang
 
     return "unknown"

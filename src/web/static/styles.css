@@ -4171,8 +4171,46 @@ body.is-tab-hidden .river-layer,
   gap: 8px;
 }
 
+.lib-search-wrap {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+
 .lib-main-search {
   flex: 1;
+  width: 100%;
+  padding-right: 32px;
+}
+
+#search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+.lib-search-clear-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.lib-search-clear-btn:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #FFFFFF;
 }
 
 .lib-facet-grid {
@@ -4629,6 +4667,66 @@ body.is-tab-hidden .river-layer,
   gap: 6px;
   padding-top: 6px;
   border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.inspector-undo-row {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.inspector-undo-btn {
+  width: 100%;
+  text-align: center;
+  font-size: 0.76rem;
+  font-weight: 700;
+  border-color: rgba(56, 189, 248, 0.4);
+  background: rgba(56, 189, 248, 0.12);
+  color: #E0F2FE;
+}
+
+.inspector-undo-btn:disabled {
+  opacity: 0.45;
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+}
+
+.lib-edited-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  background: rgba(16, 185, 129, 0.22);
+  border: 1px solid rgba(16, 185, 129, 0.55);
+  color: #D1FAE5;
+}
+
+.lib-row.is-recently-edited {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.08);
+}
+
+.wrapped-lang-controls {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+}
+
+.batch-unified-apply-row {
+  display: flex;
+  padding-top: 2px;
+}
+
+.batch-apply-all-btn {
+  width: 100%;
+  padding: 8px 12px;
+  font-weight: 800;
+  text-align: center;
 }
 
 @media (hover: none) {

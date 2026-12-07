@@ -13,6 +13,7 @@ from src.analytics.genre_lookup import DEFAULT_BATCH_SIZE, auto_tag_tracks_genre
 from src.analytics.language_detector import (
     LANGUAGE_BADGE_CODES,
     VALID_LANGUAGES_SET,
+    detect_language_from_title_conservative,
     detect_track_language,
     normalize_language_code,
     try_normalize_language_code,
@@ -1691,6 +1692,16 @@ def batch_update_track_genres(
         if len(found_add) != len(resolved_add_ids):
             raise LookupError("Alguno de los géneros a añadir no existe.")
 
+    # Snapshot previo exacto para permitir Deshacer atómico sin recargar
+    prev_genre_map = _fetch_track_genre_items_map(con, unique_tids)
+    previous_state = [
+        {
+            "track_id": tid,
+            "genre_ids": [int(item["genre_id"]) for item in prev_genre_map.get(tid, [])],
+        }
+        for tid in unique_tids
+    ]
+
     # Si un género está en ambos conjuntos, la eliminación explícita no choca; priorizar añadir si no se pide quitar
     effective_remove_ids = sorted(resolved_remove_ids - resolved_add_ids)
     effective_add_ids = sorted(resolved_add_ids)
@@ -1744,6 +1755,7 @@ def batch_update_track_genres(
         "tracks_affected": len(unique_tids),
         "added_links": added_links,
         "removed_links": removed_links,
+        "previous_state": previous_state,
         "updated_tracks": [
             {
                 "track_id": tid,
@@ -2722,6 +2734,17 @@ def batch_update_track_language(
         raise ValueError("Debes seleccionar al menos una pista válida.")
 
     placeholders = ",".join("?" for _ in clean_ids)
+    prev_rows = con.execute(
+        f"SELECT track_id, COALESCE(language, 'unknown') AS language FROM tracks WHERE track_id IN ({placeholders});",
+        clean_ids,
+    ).fetchall()
+    prev_lang_map = {int(r["track_id"]): str(r["language"] or "unknown") for r in prev_rows}
+    previous_state = [
+        {"track_id": tid, "language": prev_lang_map.get(tid, "unknown")}
+        for tid in clean_ids
+        if tid in prev_lang_map
+    ]
+
     with con:
         cur = con.execute(
             f"UPDATE tracks SET language = ? WHERE track_id IN ({placeholders});",
@@ -2732,6 +2755,273 @@ def batch_update_track_language(
         "language_code": LANGUAGE_BADGE_CODES.get(lang, lang.upper()),
         "updated_count": int(cur.rowcount),
         "track_ids": clean_ids,
+        "previous_state": previous_state,
+    }
+
+
+def restore_tracks_batch_state(
+    con: sqlite3.Connection,
+    *,
+    items: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Restaura atómicamente idioma y/o géneros previos en SQLite (soporte Deshacer)."""
+    if not items:
+        raise ValueError("Debes indicar al menos una pista en items para restaurar.")
+
+    normalized_items: list[tuple[int, str | None, list[int] | None]] = []
+    seen_ids: set[int] = set()
+    ordered_tids: list[int] = []
+    all_genre_ids: set[int] = set()
+
+    for raw in items:
+        tid = int(raw.get("track_id") or 0)
+        if tid <= 0:
+            raise ValueError("track_id inválido en la restauración.")
+        raw_lang = raw.get("language")
+        norm_lang = normalize_language_code(raw_lang) if raw_lang is not None else None
+
+        raw_gids = raw.get("genre_ids")
+        norm_gids: list[int] | None = None
+        if raw_gids is not None:
+            norm_gids = sorted({int(gid) for gid in raw_gids if int(gid) > 0})
+            all_genre_ids.update(norm_gids)
+
+        if norm_lang is None and norm_gids is None:
+            continue
+
+        normalized_items.append((tid, norm_lang, norm_gids))
+        if tid not in seen_ids:
+            seen_ids.add(tid)
+            ordered_tids.append(tid)
+
+    if not ordered_tids:
+        raise ValueError("No hay cambios válidos para restaurar.")
+
+    placeholders = ",".join("?" for _ in ordered_tids)
+    existing_tids = {
+        int(r[0])
+        for r in con.execute(
+            f"SELECT track_id FROM tracks WHERE track_id IN ({placeholders});",
+            ordered_tids,
+        ).fetchall()
+    }
+    missing = [tid for tid in ordered_tids if tid not in existing_tids]
+    if missing:
+        raise LookupError(f"Pistas no encontradas para restaurar: {missing}")
+
+    valid_genre_ids: set[int] = set()
+    if all_genre_ids:
+        g_ph = ",".join("?" for _ in all_genre_ids)
+        valid_genre_ids = {
+            int(r[0])
+            for r in con.execute(
+                f"SELECT genre_id FROM genres WHERE genre_id IN ({g_ph});",
+                sorted(all_genre_ids),
+            ).fetchall()
+        }
+
+    with con:
+        for tid, norm_lang, norm_gids in normalized_items:
+            if norm_lang is not None:
+                con.execute(
+                    "UPDATE tracks SET language = ? WHERE track_id = ?;",
+                    (norm_lang, tid),
+                )
+            if norm_gids is not None:
+                con.execute("DELETE FROM track_genres WHERE track_id = ?;", (tid,))
+                for gid in norm_gids:
+                    if gid in valid_genre_ids:
+                        con.execute(
+                            "INSERT OR IGNORE INTO track_genres (track_id, genre_id) VALUES (?, ?);",
+                            (tid, gid),
+                        )
+                rem_names = [
+                    str(r[0])
+                    for r in con.execute(
+                        """
+                        SELECT g.genre_name
+                        FROM track_genres tg
+                        JOIN genres g ON g.genre_id = tg.genre_id
+                        WHERE tg.track_id = ?
+                        ORDER BY g.genre_id ASC;
+                        """,
+                        (tid,),
+                    ).fetchall()
+                ]
+                if rem_names:
+                    macro = classify_macro_genre(rem_names, con=con)
+                    con.execute(
+                        "UPDATE tracks SET macro_genre_slug = ? WHERE track_id = ?;",
+                        (macro if macro != "otro" else None, tid),
+                    )
+                else:
+                    con.execute(
+                        "UPDATE tracks SET macro_genre_slug = NULL WHERE track_id = ?;",
+                        (tid,),
+                    )
+
+    lang_rows = con.execute(
+        f"SELECT track_id, COALESCE(language, 'unknown') AS language FROM tracks WHERE track_id IN ({placeholders});",
+        ordered_tids,
+    ).fetchall()
+    lang_map = {int(r["track_id"]): str(r["language"] or "unknown") for r in lang_rows}
+    genre_items_map = _fetch_track_genre_items_map(con, ordered_tids)
+
+    return {
+        "status": "ok",
+        "tracks_restored": len(ordered_tids),
+        "updated_tracks": [
+            {
+                "track_id": tid,
+                "language": lang_map.get(tid, "unknown"),
+                "genres": [item["genre_name"] for item in genre_items_map.get(tid, [])],
+                "genre_items": genre_items_map.get(tid, []),
+            }
+            for tid in ordered_tids
+        ],
+    }
+
+
+def backfill_history_languages(
+    con: sqlite3.Connection,
+    *,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Clasifica offline solo pistas históricas sin idioma (artista dominante + título conservador)."""
+    local_sql = active_local_track_sql("t")
+
+    # 1. Calcular idioma dominante por artista primario priorizando pistas locales ya etiquetadas
+    artist_lang_rows = con.execute(
+        f"""
+        SELECT
+            ta.artist_id,
+            COALESCE(t.language, 'unknown') AS language,
+            CASE WHEN {local_sql} THEN 1 ELSE 0 END AS is_local,
+            COUNT(DISTINCT t.track_id) AS cnt
+        FROM track_artists ta
+        JOIN tracks t ON t.track_id = ta.track_id
+        WHERE ta.artist_role = 'primary'
+          AND COALESCE(t.language, 'unknown') != 'unknown'
+        GROUP BY ta.artist_id, COALESCE(t.language, 'unknown'), is_local;
+        """
+    ).fetchall()
+
+    local_counts_by_artist: dict[int, dict[str, int]] = {}
+    hist_counts_by_artist: dict[int, dict[str, int]] = {}
+    for row in artist_lang_rows:
+        aid = int(row["artist_id"])
+        lg = str(row["language"])
+        cnt = int(row["cnt"] or 0)
+        if cnt <= 0:
+            continue
+        target_map = local_counts_by_artist if int(row["is_local"]) == 1 else hist_counts_by_artist
+        bucket = target_map.setdefault(aid, {})
+        bucket[lg] = bucket.get(lg, 0) + cnt
+
+    def _pick_dominant(counts: dict[str, int]) -> str | None:
+        if not counts:
+            return None
+        total = sum(counts.values())
+        if total <= 0:
+            return None
+        ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+        top_lang, top_cnt = ranked[0]
+        second_cnt = ranked[1][1] if len(ranked) > 1 else 0
+        if top_cnt <= second_cnt:
+            return None
+        if (top_cnt / float(total)) < 0.60:
+            return None
+        return top_lang
+
+    dominant_artist_lang: dict[int, str] = {}
+    all_artist_ids = set(local_counts_by_artist.keys()) | set(hist_counts_by_artist.keys())
+    for aid in all_artist_ids:
+        chosen = None
+        if aid in local_counts_by_artist:
+            chosen = _pick_dominant(local_counts_by_artist[aid])
+        if chosen is None and aid in hist_counts_by_artist:
+            chosen = _pick_dominant(hist_counts_by_artist[aid])
+        if chosen is not None:
+            dominant_artist_lang[aid] = chosen
+
+    # 2. Seleccionar estrictamente pistas históricas con language = 'unknown'
+    pending_rows = con.execute(
+        f"""
+        SELECT
+            t.track_id,
+            t.canonical_title,
+            (
+                SELECT ta.artist_id
+                FROM track_artists ta
+                WHERE ta.track_id = t.track_id AND ta.artist_role = 'primary'
+                ORDER BY ta.billing_order ASC, ta.artist_id ASC
+                LIMIT 1
+            ) AS primary_artist_id
+        FROM tracks t
+        WHERE NOT ({local_sql})
+          AND COALESCE(t.language, 'unknown') = 'unknown'
+        ORDER BY t.track_id ASC;
+        """
+    ).fetchall()
+
+    historical_unknown_before = len(pending_rows)
+    updates: list[tuple[str, int]] = []
+    updated_by_artist = 0
+    updated_by_title = 0
+    by_language: dict[str, int] = {}
+
+    for row in pending_rows:
+        tid = int(row["track_id"])
+        aid_raw = row["primary_artist_id"]
+        aid = int(aid_raw) if aid_raw is not None else None
+        detected = "unknown"
+        source = ""
+
+        if aid is not None and aid in dominant_artist_lang:
+            detected = dominant_artist_lang[aid]
+            source = "artist_propagation"
+        else:
+            title_lang = detect_language_from_title_conservative(str(row["canonical_title"] or ""))
+            if title_lang != "unknown":
+                detected = title_lang
+                source = "title_heuristic"
+
+        if detected != "unknown":
+            updates.append((detected, tid))
+            by_language[detected] = by_language.get(detected, 0) + 1
+            if source == "artist_propagation":
+                updated_by_artist += 1
+            else:
+                updated_by_title += 1
+
+    if not dry_run and updates:
+        with con:
+            con.executemany(
+                """
+                UPDATE tracks
+                SET language = ?
+                WHERE track_id = ?
+                  AND COALESCE(language, 'unknown') = 'unknown'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM audio_files af
+                      WHERE af.track_id = tracks.track_id AND af.is_available = 1
+                  );
+                """,
+                updates,
+            )
+
+    still_unknown = max(0, historical_unknown_before - len(updates))
+    return {
+        "status": "ok",
+        "dry_run": bool(dry_run),
+        "historical_unknown_before": historical_unknown_before,
+        "processed": historical_unknown_before,
+        "updated": len(updates),
+        "updated_by_artist": updated_by_artist,
+        "updated_by_title": updated_by_title,
+        "still_unknown": still_unknown,
+        "by_language": dict(sorted(by_language.items(), key=lambda kv: (-kv[1], kv[0]))),
+        "local_maintenance": get_local_maintenance_stats(con),
     }
 
 

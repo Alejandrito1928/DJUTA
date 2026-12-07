@@ -145,6 +145,9 @@
       <button type="button" class="settings-action-btn settings-action-full" id="btn-detect-languages">
         Detectar idiomas (Offline)
       </button>
+      <button type="button" class="settings-action-btn settings-action-full" id="btn-backfill-history-languages">
+        Clasificar histórico de Wrapped (Offline)
+      </button>
       <p class="settings-hint" id="maintenance-status">Verifica BD o calcula sonoridad BS.1770-4 en CPU.</p>
     </div>
 
@@ -591,7 +594,10 @@
             <option value="es">Español (ES)</option>
             <option value="en">Inglés (EN)</option>
             <option value="pt">Portugués (PT)</option>
+            <option value="it">Italiano (IT)</option>
+            <option value="fr">Francés (FR)</option>
             <option value="ja">Japonés (JA)</option>
+            <option value="multi">Multilingüe (MULTI)</option>
             <option value="instrumental">Instrumental (INST)</option>
             <option value="unknown">Sin idioma</option>
           </select>
@@ -814,12 +820,14 @@
       <div class="lib-col lib-col-center lib-catalog-col" id="lib-col-center" aria-label="Catálogo filtrable">
         <div class="drawer-filters lib-center-toolbar" id="lib-all-toolbar">
           <div class="lib-center-top-row">
-            <input type="search" id="search-input" class="search-input lib-main-search" placeholder="Buscar pista, artista o álbum…" />
+            <div class="lib-search-wrap">
+              <input type="search" id="search-input" class="search-input lib-main-search" placeholder="Buscar pista, artista o álbum…" />
+              <button type="button" class="lib-search-clear-btn hidden" id="btn-clear-search" title="Limpiar búsqueda" aria-label="Limpiar búsqueda">✕</button>
+            </div>
             <div class="drawer-tabs hidden" aria-hidden="true">
               <button type="button" class="tab-btn active" data-tab="tracks" id="tab-tracks">Pistas</button>
               <button type="button" class="tab-btn" data-tab="albums" id="tab-albums">Álbumes</button>
             </div>
-            <button type="button" class="close-btn close-btn-sm" id="btn-close-library" title="Ir al Reproductor ampliado" aria-label="Cerrar biblioteca">✕</button>
           </div>
 
           <div class="drawer-facet-grid lib-facet-grid" id="drawer-facet-grid">
@@ -837,7 +845,10 @@
               <option value="es">Español (ES)</option>
               <option value="en">Inglés (EN)</option>
               <option value="pt">Portugués (PT)</option>
+              <option value="it">Italiano (IT)</option>
+              <option value="fr">Francés (FR)</option>
               <option value="ja">Japonés (JA)</option>
+              <option value="multi">Multilingüe (MULTI)</option>
               <option value="instrumental">Instrumental (INST)</option>
               <option value="unknown">Sin idioma</option>
             </select>
@@ -860,6 +871,7 @@
               </label>
               <span class="drawer-counter" id="library-counter">Mostrando 0 de 0</span>
               <button type="button" class="clear-filters-btn hidden" id="btn-clear-filters">Limpiar filtros</button>
+              <button type="button" class="clear-filters-btn" id="btn-refresh-library" title="Recargar lista y limpiar marcas temporales">↻ Refrescar</button>
             </div>
           </div>
         </div>
@@ -899,6 +911,12 @@
           <span class="settings-hint" id="auto-tag-status">Consulta MusicBrainz / iTunes para pistas seleccionadas o sin género.</span>
         </div>
 
+        <div class="inspector-undo-row" id="inspector-undo-row">
+          <button type="button" class="batch-action-btn inspector-undo-btn" id="btn-inspector-undo" disabled>
+            ↶ Deshacer
+          </button>
+        </div>
+
         <div class="batch-genre-bar lib-inspector-panel" id="batch-genre-bar" aria-label="Etiquetado multi-género en lote">
           <div class="batch-empty-hint" id="batch-empty-hint">
             <p>Marca una o varias pistas en la lista de la izquierda (o usa <strong>Seleccionar visibles</strong>) para añadir/quitar géneros o asignar idioma en lote.</p>
@@ -925,15 +943,25 @@
               <label class="lib-inspector-label" for="select-batch-language">Idioma de pista</label>
               <div class="batch-lang-row">
                 <select id="select-batch-language" class="facet-select batch-lang-select" aria-label="Idioma para lote seleccionado" disabled>
+                  <option value="" selected>— No cambiar idioma —</option>
                   <option value="es">Español (ES)</option>
                   <option value="en">Inglés (EN)</option>
                   <option value="pt">Portugués (PT)</option>
+                  <option value="it">Italiano (IT)</option>
+                  <option value="fr">Francés (FR)</option>
                   <option value="ja">Japonés (JA)</option>
+                  <option value="multi">Multilingüe (MULTI)</option>
                   <option value="instrumental">Instrumental (INST)</option>
                   <option value="unknown">Sin idioma</option>
                 </select>
                 <button type="button" class="batch-action-btn" id="btn-batch-apply-language" disabled>Aplicar idioma</button>
               </div>
+            </div>
+
+            <div class="batch-unified-apply-row">
+              <button type="button" class="batch-action-btn batch-action-primary batch-apply-all-btn" id="btn-batch-apply-changes" disabled>
+                Aplicar cambios
+              </button>
             </div>
           </div>
         </div>
@@ -1055,10 +1083,18 @@
             </article>
 
             <article class="wrapped-card">
-              <div class="wrapped-card-head">
+              <div class="wrapped-card-head wrapped-card-head-split">
                 <div>
                   <h3>Balance de Idiomas</h3>
-                  <p class="wrapped-card-sub">Arcos concéntricos por cuota de escucha</p>
+                  <p class="wrapped-card-sub" id="wrapped-lang-coverage">Arcos concéntricos por cuota de escucha</p>
+                </div>
+                <div class="wrapped-lang-controls">
+                  <button type="button" class="wrapped-mini-btn" id="btn-wrapped-hide-unknown-lang" aria-pressed="false">
+                    Incluir "Sin clasificar"
+                  </button>
+                  <button type="button" class="wrapped-mini-btn" id="btn-wrapped-backfill-lang" title="Clasificar pistas históricas sin idioma usando artista y título offline">
+                    Clasificar histórico
+                  </button>
                 </div>
               </div>
               <div class="wrapped-svg-stage" id="wrapped-chart-languages"></div>

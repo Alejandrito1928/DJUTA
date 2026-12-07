@@ -647,7 +647,7 @@
     const langEl = isA ? el.aLang : el.bLang;
     const genresEl = isA ? el.aGenres : el.bGenres;
 
-    const langCodeMap = { es: "ES", en: "EN", pt: "PT", ja: "JA", instrumental: "INST" };
+    const langCodeMap = { es: "ES", en: "EN", pt: "PT", it: "IT", fr: "FR", ja: "JA", multi: "MULTI", instrumental: "INST" };
 
     if (!track) {
       if (titleEl) titleEl.textContent = isA ? "Sin pista en Deck A" : "Sin pista en Deck B";
@@ -1569,7 +1569,7 @@
         ? realGenres.map((g) => `<span class="lib-genre-tag">${escapeHtml(g)}</span>`).join("")
         : `<span class="lib-genre-tag lib-genre-tag-empty">Sin género</span>`;
       const langVal = String(track.language || "unknown").toLowerCase();
-      const langCodeMap = { es: "ES", en: "EN", pt: "PT", ja: "JA", instrumental: "INST" };
+      const langCodeMap = { es: "ES", en: "EN", pt: "PT", it: "IT", fr: "FR", ja: "JA", multi: "MULTI", instrumental: "INST" };
       const langBadgeHtml = langCodeMap[langVal]
         ? `<span class="lang-badge" title="Idioma: ${langCodeMap[langVal]}">${langCodeMap[langVal]}</span>`
         : "";

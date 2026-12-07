@@ -154,7 +154,7 @@
 
     const items = active.items;
     const links = Array.isArray(active.links) ? active.links : [];
-    const langCodeMap = { es: "ES", en: "EN", pt: "PT", ja: "JA", instrumental: "INST" };
+    const langCodeMap = { es: "ES", en: "EN", pt: "PT", it: "IT", fr: "FR", ja: "JA", multi: "MULTI", instrumental: "INST" };
 
     for (let idx = 0; idx < items.length; idx++) {
       const item = items[idx];

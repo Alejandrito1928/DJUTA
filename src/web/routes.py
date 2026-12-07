@@ -181,6 +181,26 @@ class BatchTrackLanguageRequest(BaseModel):
     language: str = Field(..., min_length=1, max_length=24)
 
 
+class TrackRestoreSnapshotItem(BaseModel):
+    """Snapshot previo de idioma y/o géneros de una pista para Deshacer."""
+
+    track_id: int = Field(..., gt=0)
+    language: str | None = Field(default=None, max_length=24)
+    genre_ids: list[int] | None = None
+
+
+class BatchTrackRestoreRequest(BaseModel):
+    """Restaura un lote de pistas a su estado previo en SQLite."""
+
+    items: list[TrackRestoreSnapshotItem] = Field(..., min_length=1, max_length=1000)
+
+
+class BackfillHistoryLanguagesRequest(BaseModel):
+    """Parámetros para clasificación offline de pistas históricas sin idioma."""
+
+    dry_run: bool = False
+
+
 class WrappedExclusionRequest(BaseModel):
     """Payload para excluir o restaurar un artista o pista en Wrapped."""
 
@@ -746,6 +766,37 @@ def api_batch_update_language(
             )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/library/batch-restore")
+def api_batch_restore_tracks(
+    body: BatchTrackRestoreRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """Restaura en SQLite el estado previo de géneros y/o idioma tras un cambio en lote."""
+    cfg = _get_config(request)
+    try:
+        with open_db(cfg.db_path) as con:
+            return repository.restore_tracks_batch_state(
+                con,
+                items=[item.model_dump() for item in body.items],
+            )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/wrapped/backfill-history-languages")
+def api_backfill_history_languages(
+    request: Request,
+    body: BackfillHistoryLanguagesRequest | None = None,
+) -> dict[str, Any]:
+    """Clasifica offline pistas históricas sin idioma sin modificar pistas locales ni hacer HTTP."""
+    cfg = _get_config(request)
+    req = body or BackfillHistoryLanguagesRequest()
+    with open_db(cfg.db_path) as con:
+        return repository.backfill_history_languages(con, dry_run=req.dry_run)
 
 
 @router.get("/wrapped")

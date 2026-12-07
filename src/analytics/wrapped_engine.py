@@ -1073,6 +1073,42 @@ def _compute_wrapped_stats_impl(
     else:
         language_distribution = []
 
+    classified_entries = [item for item in language_distribution if item.get("language") != "unknown"]
+    unknown_entry = next((item for item in language_distribution if item.get("language") == "unknown"), None)
+
+    total_lang_plays = sum(int(item.get("plays") or 0) for item in language_distribution)
+    unknown_lang_plays = int(unknown_entry.get("plays") or 0) if unknown_entry else 0
+    classified_lang_plays = max(0, total_lang_plays - unknown_lang_plays)
+
+    total_lang_tracks = sum(int(item.get("track_count") or 0) for item in language_distribution)
+    unknown_lang_tracks = int(unknown_entry.get("track_count") or 0) if unknown_entry else 0
+    classified_lang_tracks = max(0, total_lang_tracks - unknown_lang_tracks)
+
+    use_plays_denom = total_lang_plays > 0
+    classified_denom = max(1, classified_lang_plays if use_plays_denom else classified_lang_tracks)
+    language_distribution_classified = [
+        {
+            **item,
+            "share_pct": round(
+                (((int(item.get("plays") or 0) if use_plays_denom else int(item.get("track_count") or 0)) * 100.0) / classified_denom),
+                1,
+            ),
+        }
+        for item in classified_entries
+    ]
+    coverage_pct = round((classified_lang_plays * 100.0) / total_lang_plays, 1) if total_lang_plays > 0 else 0.0
+    track_coverage_pct = round((classified_lang_tracks * 100.0) / total_lang_tracks, 1) if total_lang_tracks > 0 else 0.0
+    language_coverage = {
+        "total_plays": total_lang_plays,
+        "classified_plays": classified_lang_plays,
+        "unclassified_plays": unknown_lang_plays,
+        "coverage_pct": coverage_pct,
+        "total_tracks": total_lang_tracks,
+        "classified_tracks": classified_lang_tracks,
+        "unclassified_tracks": unknown_lang_tracks,
+        "track_coverage_pct": track_coverage_pct,
+    }
+
     # 11. BPM y Camelot (conservado para Fase 4B y mix analysis)
     bpm_summary_row = con.execute(
         """
@@ -1182,6 +1218,8 @@ def _compute_wrapped_stats_impl(
         "weekday_activity": weekday_activity,
         "genre_distribution": genre_distribution,
         "language_distribution": language_distribution,
+        "language_distribution_classified": language_distribution_classified,
+        "language_coverage": language_coverage,
         "rage_skips": rage_skips,
         "untagged_tracks_count": untagged_tracks_count,
         "multi_genre_tracks_count": multi_genre_tracks_count,

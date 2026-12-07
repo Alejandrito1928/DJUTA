@@ -13,8 +13,20 @@
   const HEALTH_POLL_INTERVAL_MS = 15000;
   const PRELOAD_TRIGGER_SEC = 22.0;
   const MAX_RECENT_HISTORY = 12;
+  const MAX_PLAYBACK_HISTORY = 50;
+  const MAX_UNDO_STACK = 10;
   const LIBRARY_PAGE_SIZE = 50;
   const UI_PREFS_STORAGE_KEY = "djuta_ui_prefs_v1";
+  const LANG_BADGE_MAP = {
+    es: "ES",
+    en: "EN",
+    pt: "PT",
+    it: "IT",
+    fr: "FR",
+    ja: "JA",
+    multi: "MULTI",
+    instrumental: "INST",
+  };
 
   const deckAAudio = document.getElementById("audio-deck-a");
   const deckBAudio = document.getElementById("audio-deck-b");
@@ -80,6 +92,10 @@
     searchQuery: "",
     selectedTrackIds: new Set(),
     batchSelectedGenreIds: new Set(),
+    undoStack: [],
+    undoInFlight: false,
+    retainedEditedTrackIds: new Set(),
+    retainedEditedTracks: new Map(),
     quickSelectionFilter: "",
     quickSelectionMessage: "",
     autoTagNextOffset: 0,
@@ -90,6 +106,9 @@
     listeningModeOverride: "autodj",
     crossfadeSec: 10,
     recentTrackIds: [],
+    playQueue: [],
+    queueIndex: -1,
+    playbackHistory: [],
     // Dual-Deck permanente
     activeDeckId: "A",
     decks: {
@@ -100,6 +119,8 @@
     preloadRequestSeq: 0,
     playRequestSeq: 0,
     preloadInFlightForTrackId: null,
+    preloadInFlightPromise: null,
+    catalogRequestSeq: 0,
     crossfade: {
       active: false,
       fromDeckId: null,
@@ -205,6 +226,7 @@
     btnRefreshWrapped: document.getElementById("btn-refresh-wrapped"),
     wrappedBody: document.getElementById("wrapped-body"),
     searchInput: document.getElementById("search-input"),
+    btnClearSearch: document.getElementById("btn-clear-search"),
     tabTracks: document.getElementById("tab-tracks"),
     tabAlbums: document.getElementById("tab-albums"),
     genreChips: document.getElementById("genre-chips"),
@@ -219,8 +241,11 @@
     btnBatchAddGenres: document.getElementById("btn-batch-add-genres"),
     btnBatchRemoveGenres: document.getElementById("btn-batch-remove-genres"),
     btnBatchClearSel: document.getElementById("btn-batch-clear-sel"),
+    btnInspectorUndo: document.getElementById("btn-inspector-undo"),
+    btnRefreshLibrary: document.getElementById("btn-refresh-library"),
     selectBatchLanguage: document.getElementById("select-batch-language"),
     btnBatchApplyLanguage: document.getElementById("btn-batch-apply-language"),
+    btnBatchApplyChanges: document.getElementById("btn-batch-apply-changes"),
     btnSelectMissingGenre: document.getElementById("btn-select-missing-genre"),
     btnSelectMissingLanguage: document.getElementById("btn-select-missing-language"),
     inspectorFilterSummary: document.getElementById("inspector-filter-summary"),
@@ -249,6 +274,7 @@
     btnCleanupOrphans: document.getElementById("btn-cleanup-orphans"),
     btnAutoTagSettings: document.getElementById("btn-auto-tag-settings"),
     btnDetectLanguages: document.getElementById("btn-detect-languages"),
+    btnBackfillHistoryLanguages: document.getElementById("btn-backfill-history-languages"),
     btnAutoTagLibrary: document.getElementById("btn-auto-tag-library"),
     autoTagStatus: document.getElementById("auto-tag-status"),
     maintenanceLocalCounters: document.getElementById("maintenance-local-counters"),
@@ -375,9 +401,104 @@
   }
 
   function getSequentialNextTrack() {
-    if (state.tracks.length <= 1 || state.currentIndex < 0) return null;
-    const nextIdx = (state.currentIndex + 1) % state.tracks.length;
-    return state.tracks[nextIdx] || null;
+    return resolveSequentialNextTrack(getCurrentTrack());
+  }
+
+  function pushPlaybackHistory(track) {
+    if (!track || !track.track_id) return;
+    const last = state.playbackHistory[state.playbackHistory.length - 1];
+    if (last && Number(last.track_id) === Number(track.track_id)) return;
+    state.playbackHistory.push(track);
+    if (state.playbackHistory.length > MAX_PLAYBACK_HISTORY) {
+      state.playbackHistory.splice(0, state.playbackHistory.length - MAX_PLAYBACK_HISTORY);
+    }
+  }
+
+  function getAvailableTrackPool(poolOverride = null) {
+    const out = [];
+    const seen = new Set();
+    const sources = Array.isArray(poolOverride) && poolOverride.length
+      ? [poolOverride]
+      : [state.playQueue, state.tracks, state.libAllTracksCache, state.libEntityTracks];
+    for (const src of sources) {
+      if (!Array.isArray(src)) continue;
+      for (const item of src) {
+        if (!item || !item.track_id) continue;
+        const tid = Number(item.track_id);
+        if (seen.has(tid) || !resolveTrackStreamUrl(item)) continue;
+        seen.add(tid);
+        out.push(item);
+      }
+    }
+    return out;
+  }
+
+  async function ensureFallbackCatalogPool() {
+    const existing = getAvailableTrackPool();
+    if (existing.length > 1) return existing;
+    try {
+      const res = await fetch("/api/library?playable_only=true&limit=300&sort=title", { cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        const items = Array.isArray(data.items) ? data.items : [];
+        if (items.length) {
+          state.libAllTracksCache = items;
+          if (!state.tracks.length) {
+            state.tracks = items;
+            state.tracksTotal = Number(data.total || items.length);
+            state.tracksHasMore = Boolean(data.has_more);
+          }
+          if (!state.playQueue.length) {
+            state.playQueue = [...items];
+          }
+        }
+      }
+    } catch (_) {}
+    return getAvailableTrackPool();
+  }
+
+  function resolveSequentialNextTrack(currentTrack = getCurrentTrack(), poolOverride = null) {
+    const currentId = currentTrack && currentTrack.track_id ? Number(currentTrack.track_id) : null;
+    const queue = Array.isArray(poolOverride) && poolOverride.length
+      ? poolOverride
+      : (state.playQueue.length > 1 ? state.playQueue : getAvailableTrackPool());
+    if (!queue.length) return null;
+    if (currentId === null) return queue[0] || null;
+
+    if (!poolOverride && state.queueIndex >= 0 && state.queueIndex < queue.length && Number(queue[state.queueIndex]?.track_id) === currentId) {
+      if (queue.length <= 1) return null;
+      return queue[(state.queueIndex + 1) % queue.length] || null;
+    }
+
+    const idx = queue.findIndex((t) => Number(t.track_id) === currentId);
+    if (idx >= 0) {
+      if (queue.length <= 1) return null;
+      return queue[(idx + 1) % queue.length] || null;
+    }
+    const distinct = queue.find((t) => Number(t.track_id) !== currentId);
+    return distinct || null;
+  }
+
+  function resolveSequentialPrevTrack(currentTrack = getCurrentTrack(), poolOverride = null) {
+    const currentId = currentTrack && currentTrack.track_id ? Number(currentTrack.track_id) : null;
+    const queue = Array.isArray(poolOverride) && poolOverride.length
+      ? poolOverride
+      : (state.playQueue.length > 1 ? state.playQueue : getAvailableTrackPool());
+    if (!queue.length) return null;
+    if (currentId === null) return queue[queue.length - 1] || null;
+
+    if (!poolOverride && state.queueIndex >= 0 && state.queueIndex < queue.length && Number(queue[state.queueIndex]?.track_id) === currentId) {
+      if (queue.length <= 1) return null;
+      return queue[(state.queueIndex - 1 + queue.length) % queue.length] || null;
+    }
+
+    const idx = queue.findIndex((t) => Number(t.track_id) === currentId);
+    if (idx >= 0) {
+      if (queue.length <= 1) return null;
+      return queue[(idx - 1 + queue.length) % queue.length] || null;
+    }
+    const distinct = [...queue].reverse().find((t) => Number(t.track_id) !== currentId);
+    return distinct || null;
   }
 
   function pushRecentTrackId(trackId) {
@@ -502,9 +623,10 @@
     if (!el.quickQueueList) return;
     const q = (state.quickQueueQuery || "").trim().toLowerCase();
     const currentId = getCurrentTrack()?.track_id;
+    const queueSource = state.playQueue.length ? state.playQueue : state.tracks;
 
     const entries = [];
-    state.tracks.forEach((t, idx) => {
+    queueSource.forEach((t, idx) => {
       if (q) {
         const hay = `${t.title || ""} ${t.primary_artist || ""} ${t.album_title || ""}`.toLowerCase();
         if (!hay.includes(q)) return;
@@ -545,7 +667,12 @@
         <span class="lib-pill">${escapeHtml(bpmCam)}</span>
       `;
       btn.addEventListener("click", () => {
-        loadTrackByIndex(idx, true, "clickrow");
+        if (state.playQueue.length && queueSource === state.playQueue) {
+          state.queueIndex = idx;
+          loadTrackObject(t, true, "clickrow");
+        } else {
+          loadTrackByIndex(idx, true, "clickrow");
+        }
       });
       el.quickQueueList.appendChild(btn);
       if (isAct) activeRowEl = btn;
@@ -1196,7 +1323,7 @@
 
   function renderLibraryNowPlaying(track = getCurrentTrack()) {
     if (!el.libNpTitle) return;
-    const langCodeMap = { es: "ES", en: "EN", pt: "PT", ja: "JA", instrumental: "INST" };
+    const langCodeMap = LANG_BADGE_MAP;
 
     if (!track) {
       el.libNpTitle.textContent = "Sin pista seleccionada";
@@ -1591,7 +1718,12 @@
   }
 
   async function fetchAndPreloadNextTrack(currentTrack) {
-    if (!currentTrack || (state.playableCount <= 1 && state.tracks.length <= 1)) {
+    if (!currentTrack) {
+      clearIncomingCardState();
+      return null;
+    }
+    const knownPool = getAvailableTrackPool();
+    if (state.playableCount <= 1 && knownPool.length <= 1 && state.tracksTotal <= 1) {
       clearIncomingCardState();
       return null;
     }
@@ -1602,64 +1734,95 @@
     ) {
       return state.incomingRecommendation;
     }
-    if (state.preloadInFlightForTrackId === currentTrack.track_id) return null;
+    if (state.preloadInFlightForTrackId === currentTrack.track_id && state.preloadInFlightPromise) {
+      return state.preloadInFlightPromise;
+    }
 
     state.preloadInFlightForTrackId = currentTrack.track_id;
     const reqSeq = ++state.preloadRequestSeq;
 
-    const excludeParam = state.recentTrackIds
-      .filter((id) => id !== currentTrack.track_id)
-      .slice(-10)
-      .join(",");
+    const runPromise = (async () => {
+      let rec = null;
+      const mode = state.listeningModeOverride || "autodj";
+      const hasExplicitQueueNext =
+        (state.queueOverriddenByEntity || mode === "normal") &&
+        state.queueIndex >= 0 &&
+        state.queueIndex + 1 < state.playQueue.length;
 
-    const params = new URLSearchParams({
-      current_track_id: String(currentTrack.track_id),
-      mode: state.listeningModeOverride || "autodj",
-      prefer_same_language: state.preferSameLanguage ? "true" : "false",
-    });
-    if (excludeParam) params.set("exclude_ids", excludeParam);
-
-    let rec = null;
-    try {
-      const res = await fetch(`/api/dj/next?${params.toString()}`, { cache: "no-store" });
-      if (res.ok) {
-        const data = await res.json();
-        if (data && data.track && data.track.track_id !== currentTrack.track_id) {
-          rec = data;
+      if (hasExplicitQueueNext) {
+        const queuedNext = state.playQueue[state.queueIndex + 1];
+        if (queuedNext && Number(queuedNext.track_id) !== Number(currentTrack.track_id)) {
+          rec = {
+            track: queuedNext,
+            score: 80.0,
+            compatibility_label: "En cola",
+            reason: "Siguiente en cola",
+            recommended_crossfade_s: state.crossfadeSec,
+          };
         }
       }
-    } catch (_) {}
 
-    if (!rec) {
-      const seqNext = getSequentialNextTrack();
-      if (seqNext && seqNext.track_id !== currentTrack.track_id) {
-        rec = {
-          track: seqNext,
-          score: 65.0,
-          compatibility_label: "Siguiente en lista",
-          reason: "Secuencia local",
-          recommended_crossfade_s: state.crossfadeSec,
-        };
+      if (!rec && mode !== "normal") {
+        const excludeParam = state.recentTrackIds
+          .filter((id) => id !== currentTrack.track_id)
+          .slice(-10)
+          .join(",");
+
+        const params = new URLSearchParams({
+          current_track_id: String(currentTrack.track_id),
+          mode,
+          prefer_same_language: state.preferSameLanguage ? "true" : "false",
+        });
+        if (excludeParam) params.set("exclude_ids", excludeParam);
+
+        try {
+          const res = await fetch(`/api/dj/next?${params.toString()}`, { cache: "no-store" });
+          if (res.ok) {
+            const data = await res.json();
+            if (data && data.track && data.track.track_id !== currentTrack.track_id) {
+              rec = data;
+            }
+          }
+        } catch (_) {}
       }
-    }
 
-    if (reqSeq !== state.preloadRequestSeq || getCurrentTrack()?.track_id !== currentTrack.track_id) {
-      if (state.preloadInFlightForTrackId === currentTrack.track_id) {
-        state.preloadInFlightForTrackId = null;
+      if (!rec) {
+        const pool = knownPool.length > 1 ? knownPool : await ensureFallbackCatalogPool();
+        const seqNext = resolveSequentialNextTrack(currentTrack, knownPool.length > 1 ? null : pool);
+        if (seqNext && seqNext.track_id !== currentTrack.track_id) {
+          rec = {
+            track: seqNext,
+            score: 65.0,
+            compatibility_label: "Siguiente en lista",
+            reason: "Secuencia local",
+            recommended_crossfade_s: state.crossfadeSec,
+          };
+        }
       }
-      return null;
-    }
 
-    state.preloadInFlightForTrackId = null;
-    if (!rec || !rec.track) {
-      clearIncomingCardState();
-      return null;
-    }
+      if (reqSeq !== state.preloadRequestSeq || getCurrentTrack()?.track_id !== currentTrack.track_id) {
+        if (state.preloadInFlightForTrackId === currentTrack.track_id) {
+          state.preloadInFlightForTrackId = null;
+          state.preloadInFlightPromise = null;
+        }
+        return null;
+      }
 
-    state.incomingRecommendation = { ...rec, forTrackId: currentTrack.track_id };
-    prepareInactiveDeckWithTrack(rec.track);
-    renderLibraryNextPreview();
-    return state.incomingRecommendation;
+      state.preloadInFlightForTrackId = null;
+      state.preloadInFlightPromise = null;
+      if (!rec || !rec.track) {
+        clearIncomingCardState();
+        return null;
+      }
+
+      state.incomingRecommendation = { ...rec, forTrackId: currentTrack.track_id };
+      prepareInactiveDeckWithTrack(rec.track);
+      renderLibraryNextPreview();
+      return state.incomingRecommendation;
+    })();
+
+    state.preloadInFlightPromise = runPromise;
+    return runPromise;
   }
 
   function getEffectiveCrossfadeForDuration(durationSec) {
@@ -1717,6 +1880,9 @@
     }
 
     if (fromDeck && fromDeck !== toDeck) {
+      if (fromDeck.track && Number(fromDeck.track.track_id) !== Number(promotedTrack.track_id)) {
+        pushPlaybackHistory(fromDeck.track);
+      }
       try {
         fromDeck.audio.pause();
       } catch (_) {}
@@ -1732,9 +1898,14 @@
     // Corrección obligatoria: limpiar A CONTINUACIÓN al instante en cuanto el deck entrante pasa a activo
     clearIncomingCardState();
 
-    const foundIdx = state.tracks.findIndex((t) => t.track_id === promotedTrack.track_id);
-    if (foundIdx >= 0) {
-      state.currentIndex = foundIdx;
+    const foundIdx = state.tracks.findIndex((t) => Number(t.track_id) === Number(promotedTrack.track_id));
+    state.currentIndex = foundIdx;
+    const foundQueueIdx = state.playQueue.findIndex((t) => Number(t.track_id) === Number(promotedTrack.track_id));
+    if (foundQueueIdx >= 0) {
+      state.queueIndex = foundQueueIdx;
+    } else {
+      state.playQueue.push(promotedTrack);
+      state.queueIndex = state.playQueue.length - 1;
     }
     pushRecentTrackId(promotedTrack.track_id);
     beginPlaySession(promotedTrack);
@@ -1765,10 +1936,10 @@
   }
 
   async function startCrossfade(durationSec, reasonEnd = "trackdone", manualSkip = false) {
-    if (state.crossfade.active) return;
+    if (state.crossfade.active) return true;
     const fromDeck = getActiveDeck();
     const toDeck = getInactiveDeck();
-    if (!fromDeck || !toDeck || !toDeck.track || !toDeck.audio.src) return;
+    if (!fromDeck || !toDeck || !toDeck.track || !toDeck.audio.src) return false;
 
     const safeDur = Math.max(0.25, Number(durationSec) || 1.5);
     ensureAudioContext();
@@ -1792,11 +1963,10 @@
     fromDeck.fadeFactor = 1.0;
     applyDeckGains(true);
 
-    try {
-      await toDeck.audio.play();
-    } catch (_) {
+    const started = await playAudioWithRetry(toDeck.audio);
+    if (!started) {
       cancelActiveCrossfade();
-      return;
+      return false;
     }
 
     const tick = (now) => {
@@ -1821,6 +1991,7 @@
     };
 
     state.crossfade.rafId = window.requestAnimationFrame(tick);
+    return true;
   }
 
   function updateTransitionWindow() {
@@ -1845,7 +2016,7 @@
 
     const remaining = duration - currentTime;
 
-    if (remaining <= PRELOAD_TRIGGER_SEC && state.tracks.length > 1 && !state.incomingRecommendation) {
+    if (remaining <= PRELOAD_TRIGGER_SEC && !state.incomingRecommendation && (state.playableCount > 1 || getAvailableTrackPool().length > 1)) {
       fetchAndPreloadNextTrack(current);
     }
 
@@ -1890,8 +2061,8 @@
     }
   }
 
-  async function loadTrackByIndex(index, autoplay = true, reasonEnd = "endplay") {
-    if (index < 0 || index >= state.tracks.length) return;
+  async function loadTrackObject(track, autoplay = true, reasonEnd = "endplay", options = {}) {
+    if (!track) return;
     if (autoplay) {
       ensureAudioContext();
     }
@@ -1901,12 +2072,17 @@
     }
     cancelActiveCrossfade();
 
-    if (state.currentIndex >= 0 && state.sessionTrackId) {
+    const activeDeck = getActiveDeck();
+    const prevTrack = activeDeck.track || getCurrentTrack();
+    if (!options.fromHistory && prevTrack && Number(prevTrack.track_id) !== Number(track.track_id)) {
+      pushPlaybackHistory(prevTrack);
+    }
+
+    if (state.sessionTrackId) {
       const isSkip = reasonEnd === "fwdbtn" || reasonEnd === "backbtn";
       flushPlaySession(reasonEnd, isSkip, false);
     }
 
-    const activeDeck = getActiveDeck();
     const inactiveDeck = getInactiveDeck();
     try {
       inactiveDeck.audio.pause();
@@ -1915,8 +2091,23 @@
     inactiveDeck.fadeFactor = 0.0;
     inactiveDeck.audio.removeAttribute("src");
 
-    state.currentIndex = index;
-    const track = state.tracks[index];
+    const foundTrackIdx = state.tracks.findIndex((t) => Number(t.track_id) === Number(track.track_id));
+    state.currentIndex = foundTrackIdx;
+
+    if (Array.isArray(options.queueTracks) && options.queueTracks.length) {
+      state.playQueue = [...options.queueTracks];
+    }
+    const qIdx = state.playQueue.findIndex((t) => Number(t.track_id) === Number(track.track_id));
+    if (qIdx >= 0) {
+      state.queueIndex = qIdx;
+    } else if (state.tracks.length > 0 && foundTrackIdx >= 0 && !state.queueOverriddenByEntity) {
+      state.playQueue = [...state.tracks];
+      state.queueIndex = foundTrackIdx;
+    } else {
+      state.playQueue.push(track);
+      state.queueIndex = state.playQueue.length - 1;
+    }
+
     activeDeck.track = track;
     activeDeck.fadeFactor = 1.0;
 
@@ -1952,48 +2143,135 @@
     }
   }
 
+  async function loadTrackByIndex(index, autoplay = true, reasonEnd = "endplay", options = {}) {
+    if (index < 0 || index >= state.tracks.length) return;
+    if (autoplay) {
+      ensureAudioContext();
+    }
+    const track = state.tracks[index];
+    const queueOpts = state.tracks.length > 0 && !options.queueTracks
+      ? { ...options, queueTracks: state.tracks }
+      : options;
+    await loadTrackObject(track, autoplay, reasonEnd, queueOpts);
+  }
+
   async function triggerSkipToIncoming() {
     ensureAudioContext();
-    if (state.tracks.length <= 1) return;
+    if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.pauseAll === "function") {
+      window.DJUTA_MIX_STUDIO.pauseAll();
+    }
     if (state.crossfade.active) {
       promoteIncomingDeck("fwdbtn");
       return;
     }
 
     const current = getCurrentTrack();
-    if (!current) return;
-
-    let rec = state.incomingRecommendation;
-    if (!rec || rec.forTrackId !== current.track_id) {
-      rec = await fetchAndPreloadNextTrack(current);
-    }
-
-    const inactive = getInactiveDeck();
-    if (!rec || !rec.track || !inactive.track || !inactive.audio.src) {
-      const seqNext = getSequentialNextTrack();
-      if (seqNext) {
-        const idx = state.tracks.findIndex((t) => t.track_id === seqNext.track_id);
-        if (idx >= 0) {
-          await loadTrackByIndex(idx, true, "fwdbtn");
-        }
+    if (!current) {
+      const pool = await ensureFallbackCatalogPool();
+      if (pool.length) {
+        await loadTrackObject(pool[0], true, "fwdbtn", { queueTracks: pool });
       }
       return;
     }
 
-    if (Number(state.crossfadeSec) <= 0 || getActiveDeck().audio.paused) {
-      const reqSeq = ++state.playRequestSeq;
-      try {
-        inactive.audio.currentTime = 0;
-      } catch (_) {}
-      const ok = await playAudioWithRetry(inactive.audio, reqSeq);
-      if (!ok) return;
-      state.crossfade.fromDeckId = state.activeDeckId;
-      state.crossfade.toDeckId = inactive.id;
-      promoteIncomingDeck("fwdbtn");
+    const mode = state.listeningModeOverride || "autodj";
+    const hasExplicitQueueNext =
+      (state.queueOverriddenByEntity || mode === "normal") &&
+      state.queueIndex >= 0 &&
+      state.queueIndex + 1 < state.playQueue.length;
+
+    let rec = state.incomingRecommendation;
+    if (
+      !rec ||
+      rec.forTrackId !== current.track_id ||
+      (hasExplicitQueueNext && Number(rec.track?.track_id) !== Number(state.playQueue[state.queueIndex + 1]?.track_id))
+    ) {
+      state.incomingRecommendation = null;
+      rec = await fetchAndPreloadNextTrack(current);
+    }
+
+    const inactive = getInactiveDeck();
+    if (rec && rec.track) {
+      prepareInactiveDeckWithTrack(rec.track);
+      if (inactive.track && inactive.audio.src) {
+        if (Number(state.crossfadeSec) <= 0 || getActiveDeck().audio.paused) {
+          const reqSeq = ++state.playRequestSeq;
+          try {
+            inactive.audio.currentTime = 0;
+          } catch (_) {}
+          const ok = await playAudioWithRetry(inactive.audio, reqSeq);
+          if (ok) {
+            state.crossfade.fromDeckId = state.activeDeckId;
+            state.crossfade.toDeckId = inactive.id;
+            promoteIncomingDeck("fwdbtn");
+            return;
+          }
+          await loadTrackObject(rec.track, true, "fwdbtn");
+          return;
+        }
+
+        const cfStarted = await startCrossfade(1.5, "fwdbtn", true);
+        if (!cfStarted) {
+          await loadTrackObject(rec.track, true, "fwdbtn");
+        }
+        return;
+      }
+      await loadTrackObject(rec.track, true, "fwdbtn");
       return;
     }
 
-    await startCrossfade(1.5, "fwdbtn", true);
+    const fallbackPool = await ensureFallbackCatalogPool();
+    const seqNext = resolveSequentialNextTrack(current, fallbackPool);
+    if (seqNext && Number(seqNext.track_id) !== Number(current.track_id)) {
+      await loadTrackObject(seqNext, true, "fwdbtn");
+      return;
+    }
+
+    commitAudioSeek(0, true);
+  }
+
+  async function triggerPreviousTrack() {
+    ensureAudioContext();
+    if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.pauseAll === "function") {
+      window.DJUTA_MIX_STUDIO.pauseAll();
+    }
+    cancelActiveCrossfade();
+
+    const current = getCurrentTrack();
+    if (!current) {
+      const pool = await ensureFallbackCatalogPool();
+      if (pool.length) {
+        await loadTrackObject(pool[0], true, "backbtn", { queueTracks: pool });
+      }
+      return;
+    }
+
+    const activeAudio = getActiveDeck().audio;
+    if ((activeAudio.currentTime || 0) > 3) {
+      commitAudioSeek(0, true);
+      return;
+    }
+
+    while (state.playbackHistory.length > 0) {
+      const histTrack = state.playbackHistory.pop();
+      if (histTrack && Number(histTrack.track_id) !== Number(current.track_id) && resolveTrackStreamUrl(histTrack)) {
+        await loadTrackObject(histTrack, true, "backbtn", { fromHistory: true });
+        return;
+      }
+    }
+
+    let prevTrack = resolveSequentialPrevTrack(current);
+    if (!prevTrack) {
+      const pool = await ensureFallbackCatalogPool();
+      prevTrack = resolveSequentialPrevTrack(current, pool);
+    }
+
+    if (prevTrack && Number(prevTrack.track_id) !== Number(current.track_id)) {
+      await loadTrackObject(prevTrack, true, "backbtn", { fromHistory: true });
+      return;
+    }
+
+    commitAudioSeek(0, true);
   }
 
   function hasActiveLibraryFilters() {
@@ -2010,7 +2288,130 @@
     );
   }
 
+  function isRetentionFilterActive() {
+    return state.selectedGenreFilter === "__untagged__" || state.selectedLanguage === "unknown";
+  }
+
+  function clearRetainedEditedTracks() {
+    state.retainedEditedTrackIds.clear();
+    state.retainedEditedTracks.clear();
+  }
+
+  function syncSelectionWithVisibleTracks() {
+    const visibleIds = new Set(state.tracks.map((t) => Number(t.track_id)));
+    for (const tid of Array.from(state.selectedTrackIds)) {
+      if (!visibleIds.has(Number(tid))) {
+        state.selectedTrackIds.delete(tid);
+      }
+    }
+  }
+
+  function renderUndoButton() {
+    if (!el.btnInspectorUndo) return;
+    const latest = state.undoStack[state.undoStack.length - 1] || null;
+    if (!latest) {
+      el.btnInspectorUndo.disabled = true;
+      el.btnInspectorUndo.textContent = "↶ Deshacer";
+      el.btnInspectorUndo.title = "No hay acciones de lote recientes para revertir";
+      return;
+    }
+    el.btnInspectorUndo.disabled = state.undoInFlight;
+    el.btnInspectorUndo.textContent = `↶ Deshacer (${latest.label})`;
+    el.btnInspectorUndo.title = `Revertir último cambio: ${latest.label}`;
+  }
+
+  function pushUndoAction(action) {
+    if (!action || !Array.isArray(action.items) || !action.items.length) return;
+    state.undoStack.push(action);
+    if (state.undoStack.length > MAX_UNDO_STACK) {
+      state.undoStack.splice(0, state.undoStack.length - MAX_UNDO_STACK);
+    }
+    renderUndoButton();
+  }
+
+  function applyTrackMutationsToPools(updatedTracks) {
+    if (!Array.isArray(updatedTracks) || !updatedTracks.length) return;
+    const mapById = new Map();
+    for (const ut of updatedTracks) {
+      mapById.set(Number(ut.track_id), ut);
+    }
+    for (const pool of [state.tracks, state.libAllTracksCache, state.libEntityTracks, state.playQueue]) {
+      for (const listItem of pool) {
+        if (!listItem) continue;
+        const upd = mapById.get(Number(listItem.track_id));
+        if (!upd) continue;
+        if (upd.genres !== undefined) listItem.genres = upd.genres || [];
+        if (upd.genre_items !== undefined) listItem.genre_items = upd.genre_items || [];
+        if (upd.language !== undefined) listItem.language = upd.language;
+      }
+    }
+    for (const [tid, retained] of state.retainedEditedTracks.entries()) {
+      const upd = mapById.get(Number(tid));
+      if (!upd || !retained) continue;
+      if (upd.genres !== undefined) retained.genres = upd.genres || [];
+      if (upd.genre_items !== undefined) retained.genre_items = upd.genre_items || [];
+      if (upd.language !== undefined) retained.language = upd.language;
+    }
+    for (const deck of [state.decks.A, state.decks.B]) {
+      if (deck.track && mapById.has(Number(deck.track.track_id))) {
+        const upd = mapById.get(Number(deck.track.track_id));
+        if (upd.genres !== undefined) deck.track.genres = upd.genres || [];
+        if (upd.genre_items !== undefined) deck.track.genre_items = upd.genre_items || [];
+        if (upd.language !== undefined) deck.track.language = upd.language;
+      }
+    }
+    const cur = getCurrentTrack();
+    if (cur && mapById.has(Number(cur.track_id))) {
+      renderCurrentTrackUI(cur, false);
+    }
+  }
+
+  async function executeUndoAction() {
+    if (state.undoInFlight || !state.undoStack.length) return;
+    const action = state.undoStack[state.undoStack.length - 1];
+    state.undoInFlight = true;
+    renderUndoButton();
+    try {
+      const res = await fetch("/api/library/batch-restore", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: action.items }),
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      state.undoStack.pop();
+      applyTrackMutationsToPools(data.updated_tracks || []);
+      await Promise.allSettled([checkServerHealth(), loadGenres()]);
+      if (isRetentionFilterActive()) {
+        for (const ut of data.updated_tracks || []) {
+          state.retainedEditedTrackIds.add(Number(ut.track_id));
+        }
+        renderDrawerList();
+      } else {
+        await refreshCatalog({ append: false });
+      }
+      renderHomeCenter();
+      if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.refreshCatalog === "function") {
+        window.DJUTA_MIX_STUDIO.refreshCatalog();
+      }
+      if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
+        loadWrappedDashboard();
+      }
+    } catch (_) {
+    } finally {
+      state.undoInFlight = false;
+      renderUndoButton();
+    }
+  }
+
+  function syncSearchClearButton() {
+    if (!el.btnClearSearch || !el.searchInput) return;
+    const hasText = Boolean(el.searchInput.value && el.searchInput.value.trim().length > 0);
+    el.btnClearSearch.classList.toggle("hidden", !hasText);
+  }
+
   function clearLibraryFilters() {
+    clearRetainedEditedTracks();
     state.searchQuery = "";
     state.selectedMacroGenre = "";
     state.selectedGenreFilter = "";
@@ -2023,6 +2424,7 @@
     state.quickSelectionFilter = "";
     state.quickSelectionMessage = "";
     if (el.searchInput) el.searchInput.value = "";
+    syncSearchClearButton();
     if (el.filterArtist) el.filterArtist.value = "";
     if (el.filterAlbum) el.filterAlbum.value = "";
     if (el.filterCamelot) el.filterCamelot.value = "";
@@ -2113,17 +2515,23 @@
   }
 
   async function selectPendingLocalTracks(kind) {
+    clearRetainedEditedTracks();
     const isGenre = kind === "missing_genre";
+    state.drawerTab = "tracks";
     state.searchQuery = "";
     state.selectedMacroGenre = "";
     state.selectedAlbumId = null;
     state.selectedArtist = "";
     state.selectedAlbum = "";
     state.selectedCamelot = "";
+    state.selectedSort = "title";
     if (el.searchInput) el.searchInput.value = "";
+    syncSearchClearButton();
     if (el.filterArtist) el.filterArtist.value = "";
     if (el.filterAlbum) el.filterAlbum.value = "";
     if (el.filterCamelot) el.filterCamelot.value = "";
+    if (el.filterSort) el.filterSort.value = "title";
+    if (el.drawerList) el.drawerList.scrollTop = 0;
 
     if (isGenre) {
       state.selectedGenreFilter = "__untagged__";
@@ -2144,9 +2552,10 @@
         const data = await idsRes.json();
         const ids = Array.isArray(data.track_ids) ? data.track_ids : [];
         state.selectedTrackIds = new Set(ids);
+        syncSelectionWithVisibleTracks();
         state.quickSelectionFilter = kind;
         const label = isGenre ? "sin género" : "sin idioma";
-        state.quickSelectionMessage = `${ids.length} pista${ids.length === 1 ? "" : "s"} ${label} seleccionada${ids.length === 1 ? "" : "s"}`;
+        state.quickSelectionMessage = `${state.selectedTrackIds.size} pista${state.selectedTrackIds.size === 1 ? "" : "s"} ${label} seleccionada${state.selectedTrackIds.size === 1 ? "" : "s"}`;
         if (isGenre) {
           state.untaggedPlayableCount = ids.length;
         } else {
@@ -2155,6 +2564,7 @@
       }
     } catch (_) {}
 
+    if (el.drawerList) el.drawerList.scrollTop = 0;
     renderDrawerList();
     renderBatchGenreBar();
     renderMaintenanceCounters();
@@ -2240,11 +2650,137 @@
     if (el.btnCreateGenre) el.btnCreateGenre.disabled = !hasSelection;
     if (el.btnBatchClearSel) el.btnBatchClearSel.disabled = !hasSelection;
     if (el.selectBatchLanguage) el.selectBatchLanguage.disabled = !hasSelection;
-    if (el.btnBatchApplyLanguage) el.btnBatchApplyLanguage.disabled = !hasSelection;
 
     const hasGenrePicked = state.batchSelectedGenreIds.size > 0;
-    if (el.btnBatchAddGenres) el.btnBatchAddGenres.disabled = !hasSelection || !hasGenrePicked;
-    if (el.btnBatchRemoveGenres) el.btnBatchRemoveGenres.disabled = !hasSelection || !hasGenrePicked;
+    const hasLangPicked = Boolean(el.selectBatchLanguage && el.selectBatchLanguage.value !== "");
+
+    if (el.btnBatchApplyLanguage) {
+      el.btnBatchApplyLanguage.disabled = !hasSelection || !hasLangPicked;
+      el.btnBatchApplyLanguage.textContent = hasSelection ? `Aplicar idioma (${selCount})` : "Aplicar idioma";
+    }
+    if (el.btnBatchAddGenres) {
+      el.btnBatchAddGenres.disabled = !hasSelection || !hasGenrePicked;
+      el.btnBatchAddGenres.textContent = hasSelection ? `+ Añadir (${selCount})` : "+ Añadir seleccionados";
+    }
+    if (el.btnBatchRemoveGenres) {
+      el.btnBatchRemoveGenres.disabled = !hasSelection || !hasGenrePicked;
+      el.btnBatchRemoveGenres.textContent = hasSelection ? `− Quitar (${selCount})` : "− Quitar seleccionados";
+    }
+    if (el.btnBatchApplyChanges) {
+      el.btnBatchApplyChanges.disabled = !hasSelection || (!hasGenrePicked && !hasLangPicked);
+      el.btnBatchApplyChanges.textContent = hasSelection ? `Aplicar cambios (${selCount})` : "Aplicar cambios";
+    }
+    renderUndoButton();
+  }
+
+  function markRetainedIfActive(trackIds) {
+    if (!isRetentionFilterActive()) return false;
+    const idSet = new Set(trackIds.map((id) => Number(id)));
+    for (const item of state.tracks) {
+      if (idSet.has(Number(item.track_id))) {
+        state.retainedEditedTrackIds.add(Number(item.track_id));
+        state.retainedEditedTracks.set(Number(item.track_id), item);
+      }
+    }
+    return true;
+  }
+
+  async function applyBatchChanges() {
+    const trackIds = Array.from(state.selectedTrackIds);
+    const genreIds = Array.from(state.batchSelectedGenreIds);
+    const language = el.selectBatchLanguage ? String(el.selectBatchLanguage.value || "") : "";
+    const applyGenres = genreIds.length > 0;
+    const applyLang = language !== "";
+    if (!trackIds.length || (!applyGenres && !applyLang)) return;
+
+    if (el.btnBatchApplyChanges) el.btnBatchApplyChanges.disabled = true;
+    try {
+      let genresData = null;
+      let langData = null;
+
+      if (applyGenres) {
+        const gRes = await fetch("/api/tracks/batch-genres", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ track_ids: trackIds, add_genre_ids: genreIds }),
+        });
+        if (gRes.ok) {
+          genresData = await gRes.json();
+          applyTrackMutationsToPools(genresData.updated_tracks || []);
+        }
+      }
+
+      if (applyLang) {
+        const lRes = await fetch("/api/library/language", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ track_ids: trackIds, language }),
+        });
+        if (lRes.ok) {
+          langData = await lRes.json();
+          applyTrackMutationsToPools(trackIds.map((tid) => ({ track_id: tid, language })));
+        }
+      }
+
+      const combinedMap = new Map();
+      if (genresData && Array.isArray(genresData.previous_state)) {
+        for (const item of genresData.previous_state) {
+          const tid = Number(item.track_id);
+          combinedMap.set(tid, { track_id: tid, genre_ids: item.genre_ids });
+        }
+      }
+      if (langData && Array.isArray(langData.previous_state)) {
+        for (const item of langData.previous_state) {
+          const tid = Number(item.track_id);
+          const entry = combinedMap.get(tid) || { track_id: tid };
+          entry.language = item.language;
+          combinedMap.set(tid, entry);
+        }
+      }
+
+      if (combinedMap.size > 0) {
+        const cnt = combinedMap.size;
+        const actionDesc = (genresData && langData)
+          ? "cambios"
+          : (genresData ? "géneros" : "idioma");
+        pushUndoAction({
+          kind: (genresData && langData) ? "combined" : (genresData ? "genres" : "language"),
+          label: `${actionDesc} en ${cnt} pista${cnt === 1 ? "" : "s"}`,
+          items: Array.from(combinedMap.values()),
+        });
+      }
+
+      if (!genresData && !langData) return;
+
+      // Limpiar solo píldoras y selector de idioma; mantener pistas seleccionadas visibles
+      if (genresData) state.batchSelectedGenreIds.clear();
+      if (langData && el.selectBatchLanguage) el.selectBatchLanguage.value = "";
+      state.quickSelectionFilter = "";
+      state.quickSelectionMessage = "";
+
+      const retainInPlace = markRetainedIfActive(trackIds);
+      const shouldReloadCatalog = !retainInPlace && Boolean(
+        (genresData && state.selectedGenreFilter) || (langData && state.selectedLanguage)
+      );
+
+      await Promise.allSettled([checkServerHealth(), loadGenres()]);
+      if (shouldReloadCatalog) {
+        await refreshCatalog({ append: false });
+      } else {
+        syncSelectionWithVisibleTracks();
+        renderDrawerList();
+      }
+      renderHomeCenter();
+      if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.refreshCatalog === "function") {
+        window.DJUTA_MIX_STUDIO.refreshCatalog();
+      }
+      if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
+        loadWrappedDashboard();
+      }
+    } catch (_) {
+    } finally {
+      renderBatchGenreBar();
+    }
   }
 
   async function applyBatchGenres(mode) {
@@ -2264,37 +2800,37 @@
       });
       if (!res.ok) return;
       const data = await res.json();
-      const mapById = new Map();
-      for (const ut of data.updated_tracks || []) {
-        mapById.set(ut.track_id, ut);
+
+      if (Array.isArray(data.previous_state) && data.previous_state.length) {
+        const count = data.previous_state.length;
+        const verb = mode === "remove" ? "quitar géneros" : "géneros";
+        pushUndoAction({
+          kind: "genres",
+          label: `${verb} en ${count} pista${count === 1 ? "" : "s"}`,
+          items: data.previous_state,
+        });
       }
-      for (const pool of [state.tracks, state.libAllTracksCache, state.libEntityTracks]) {
-        for (const listItem of pool) {
-          const upd = mapById.get(listItem.track_id);
-          if (upd) {
-            listItem.genres = upd.genres || [];
-            listItem.genre_items = upd.genre_items || [];
-          }
-        }
-      }
-      for (const deck of [state.decks.A, state.decks.B]) {
-        if (deck.track && mapById.has(deck.track.track_id)) {
-          const upd = mapById.get(deck.track.track_id);
-          deck.track.genres = upd.genres || [];
-          deck.track.genre_items = upd.genre_items || [];
-        }
-      }
-      const cur = getCurrentTrack();
-      if (cur && mapById.has(cur.track_id)) {
-        renderCurrentTrackUI(cur, false);
-      }
-      await loadGenres();
-      if (state.selectedGenreFilter) {
+
+      applyTrackMutationsToPools(data.updated_tracks || []);
+
+      // Cero píldoras pegajosas; conservar selección visible para seguir editando
+      state.batchSelectedGenreIds.clear();
+      state.quickSelectionFilter = "";
+      state.quickSelectionMessage = "";
+
+      const retainInPlace = markRetainedIfActive(trackIds);
+
+      await Promise.allSettled([checkServerHealth(), loadGenres()]);
+      if (state.selectedGenreFilter && !retainInPlace) {
         await refreshCatalog({ append: false });
       } else {
+        syncSelectionWithVisibleTracks();
         renderDrawerList();
       }
       renderHomeCenter();
+      if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.refreshCatalog === "function") {
+        window.DJUTA_MIX_STUDIO.refreshCatalog();
+      }
       if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
         loadWrappedDashboard();
       }
@@ -2831,7 +3367,8 @@
       state.tracksTotal = items.length;
       state.tracksHasMore = false;
       state.queueOverriddenByEntity = true;
-      await loadTrackByIndex(0, true, "clickrow");
+      state.playQueue = [...items];
+      await loadTrackByIndex(0, true, "clickrow", { queueTracks: items });
     } catch (err) {
       console.error("[DJUTA Audio] Error al reproducir álbum desde Inicio:", err);
     }
@@ -3059,7 +3596,8 @@
     state.tracksTotal = state.tracks.length;
     state.tracksHasMore = false;
     state.queueOverriddenByEntity = true;
-    loadTrackByIndex(idx, true, "clickrow");
+    state.playQueue = [...state.libEntityTracks];
+    loadTrackByIndex(idx, true, "clickrow", { queueTracks: state.libEntityTracks });
   }
 
   function renderGenreChips() {
@@ -3074,6 +3612,7 @@
     };
 
     makeChip("Todos", state.selectedGenreFilter === "" && state.selectedMacroGenre === "", () => {
+      clearRetainedEditedTracks();
       state.selectedGenreFilter = "";
       state.selectedMacroGenre = "";
       state.selectedAlbumId = null;
@@ -3081,6 +3620,7 @@
     });
 
     makeChip(`♥ Favoritas (${state.favoritesPlayableCount})`, state.selectedGenreFilter === "__favorites__", () => {
+      clearRetainedEditedTracks();
       state.selectedGenreFilter = "__favorites__";
       state.selectedMacroGenre = "";
       state.selectedAlbumId = null;
@@ -3088,6 +3628,7 @@
     });
 
     makeChip(`Sin género (${state.untaggedPlayableCount})`, state.selectedGenreFilter === "__untagged__", () => {
+      clearRetainedEditedTracks();
       state.selectedGenreFilter = "__untagged__";
       state.selectedMacroGenre = "";
       state.selectedAlbumId = null;
@@ -3097,6 +3638,7 @@
     for (const g of state.genres) {
       if (!g.playable_track_count && state.selectedGenreFilter !== g.genre_slug) continue;
       makeChip(`${g.genre_name} (${g.playable_track_count})`, state.selectedGenreFilter === g.genre_slug, () => {
+        clearRetainedEditedTracks();
         state.selectedGenreFilter = g.genre_slug;
         state.selectedMacroGenre = "";
         state.selectedAlbumId = null;
@@ -3111,8 +3653,9 @@
     const showOrderNumber = Boolean(options.showOrderNumber);
     const onPlay = typeof options.onPlay === "function" ? options.onPlay : () => {};
 
+    const isEdited = Boolean(options.allowSelect && state.retainedEditedTrackIds.has(Number(t.track_id)));
     const row = document.createElement("div");
-    row.className = `lib-row ${t.track_id === currentId ? "active" : ""}`;
+    row.className = `lib-row ${t.track_id === currentId ? "active" : ""} ${isEdited ? "is-recently-edited" : ""}`;
 
     if (allowSelect) {
       const chk = document.createElement("input");
@@ -3153,9 +3696,12 @@
       ? realGenres.map((gn) => `<span class="lib-genre-tag">${escapeHtml(gn)}</span>`).join("")
       : `<span class="lib-genre-tag lib-genre-tag-empty">Sin género</span>`;
     const langVal = String(t.language || "unknown").toLowerCase();
-    const langCodeMap = { es: "ES", en: "EN", pt: "PT", ja: "JA", instrumental: "INST" };
+    const langCodeMap = LANG_BADGE_MAP;
     const langBadgeHtml = langCodeMap[langVal]
       ? `<span class="lang-badge" title="Idioma: ${langCodeMap[langVal]}">${langCodeMap[langVal]}</span>`
+      : "";
+    const editedBadgeHtml = isEdited
+      ? `<span class="lib-edited-badge" title="Editada en este filtro">Editada</span>`
       : "";
 
     hit.innerHTML = `
@@ -3163,7 +3709,7 @@
       <div class="lib-meta">
         <div class="lib-title">${escapeHtml(t.title)}</div>
         <div class="lib-sub">${escapeHtml(t.primary_artist)}${t.album_title ? " · " + escapeHtml(t.album_title) : ""}</div>
-        <div class="lib-genre-row">${langBadgeHtml}${genreTagsHtml}</div>
+        <div class="lib-genre-row">${editedBadgeHtml}${langBadgeHtml}${genreTagsHtml}</div>
       </div>
     `;
     hit.addEventListener("click", onPlay);
@@ -3260,9 +3806,6 @@
       el.btnLoadMore.textContent = state.tracksLoadingMore ? "Cargando…" : `Cargar más (${state.tracks.length}/${totalCount})`;
     }
 
-    syncSelectVisibleCheckbox();
-    renderBatchGenreBar();
-
     state.tracks.forEach((t, idx) => {
       const row = buildTrackRowElement(t, idx, {
         allowSelect: true,
@@ -3271,7 +3814,9 @@
           if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.isOpen === "function" && window.DJUTA_MIX_STUDIO.isOpen()) {
             window.DJUTA_MIX_STUDIO.close({ skipViewRestore: true });
           }
-          loadTrackByIndex(idx, true, "clickrow");
+          state.queueOverriddenByEntity = false;
+          state.playQueue = [...state.tracks];
+          loadTrackByIndex(idx, true, "clickrow", { queueTracks: state.tracks });
         },
       });
       el.drawerList.appendChild(row);
@@ -3280,6 +3825,9 @@
     if (!state.tracks.length) {
       el.drawerList.innerHTML = `<div class="lyrics-empty"><p>No hay pistas que coincidan con los filtros actuales.</p></div>`;
     }
+
+    syncSelectVisibleCheckbox();
+    renderBatchGenreBar();
   }
 
   function escapeHtml(text) {
@@ -3319,6 +3867,7 @@
     if (state.searchQuery) albParams.set("q", state.searchQuery);
     if (state.selectedMacroGenre) albParams.set("macro_genre", state.selectedMacroGenre);
 
+    const catSeq = append ? state.catalogRequestSeq : ++state.catalogRequestSeq;
     if (append) {
       state.tracksLoadingMore = true;
       renderDrawerList();
@@ -3330,9 +3879,15 @@
         requests.push(fetch(`/api/albums?${albParams.toString()}`));
       }
       const [tracksRes, albumsRes] = await Promise.all(requests);
+      if (catSeq !== state.catalogRequestSeq) {
+        return;
+      }
 
       if (tracksRes && tracksRes.ok) {
         const data = await tracksRes.json();
+        if (catSeq !== state.catalogRequestSeq) {
+          return;
+        }
         const prevTrackId = getCurrentTrack()?.track_id;
         const incomingItems = Array.isArray(data.items) ? data.items : [];
 
@@ -3346,6 +3901,11 @@
           }
         } else {
           state.tracks = incomingItems;
+          if (!state.queueOverriddenByEntity && (!state.playQueue.length || !hasActiveLibraryFilters())) {
+            state.playQueue = [...incomingItems];
+          }
+          syncSelectionWithVisibleTracks();
+          if (el.drawerList) el.drawerList.scrollTop = 0;
         }
 
         state.tracksTotal = Number(data.total || state.tracks.length);
@@ -3485,6 +4045,7 @@
   async function bootstrap() {
     setConnectionState("connecting", "Conectando…");
     document.body.classList.toggle("is-tab-hidden", Boolean(document.hidden));
+    syncSearchClearButton();
     loadUiPrefs();
 
     const [, mgSettled] = await Promise.allSettled([
@@ -3572,15 +4133,7 @@
   });
 
   el.btnPrev.addEventListener("click", () => {
-    ensureAudioContext();
-    if (!state.tracks.length) return;
-    const activeAudio = getActiveDeck().audio;
-    if ((activeAudio.currentTime || 0) > 4) {
-      commitAudioSeek(0, true);
-      return;
-    }
-    const prevIdx = (state.currentIndex - 1 + state.tracks.length) % state.tracks.length;
-    loadTrackByIndex(prevIdx, true, "backbtn");
+    triggerPreviousTrack();
   });
 
   function commitAudioSeek(targetSec, syncUi = true) {
@@ -3665,7 +4218,7 @@
       }
 
       const inactive = getInactiveDeck();
-      if (inactive && inactive.track && inactive.audio.src && state.tracks.length > 1) {
+      if (inactive && inactive.track && inactive.audio.src) {
         try {
           ensureWebAudioGraph();
           resumeAudioGraphIfNeeded();
@@ -3678,13 +4231,10 @@
         } catch (_) {}
       }
 
-      const seqNext = getSequentialNextTrack();
-      if (seqNext) {
-        const nextIdx = state.tracks.findIndex((t) => t.track_id === seqNext.track_id);
-        if (nextIdx >= 0) {
-          loadTrackByIndex(nextIdx, true, "trackdone");
-          return;
-        }
+      const seqNext = resolveSequentialNextTrack(deck.track || getCurrentTrack());
+      if (seqNext && Number(seqNext.track_id) !== Number((deck.track || getCurrentTrack())?.track_id)) {
+        await loadTrackObject(seqNext, true, "trackdone");
+        return;
       }
       flushPlaySession("trackdone", false, false);
     });
@@ -4093,6 +4643,39 @@
     });
   }
 
+  if (el.btnBackfillHistoryLanguages) {
+    el.btnBackfillHistoryLanguages.addEventListener("click", async () => {
+      el.btnBackfillHistoryLanguages.disabled = true;
+      if (el.maintenanceStatus) {
+        el.maintenanceStatus.textContent = "Clasificando histórico de Wrapped (100 % offline)…";
+      }
+      try {
+        const res = await fetch("/api/wrapped/backfill-history-languages", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dry_run: false }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (el.maintenanceStatus) {
+            el.maintenanceStatus.textContent =
+              `Histórico Wrapped: ${data.updated} clasificadas (${data.updated_by_artist} artista, ${data.updated_by_title} título); locales sin cambios.`;
+          }
+          await checkServerHealth();
+          if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
+            loadWrappedDashboard();
+          }
+        } else if (el.maintenanceStatus) {
+          el.maintenanceStatus.textContent = "Error al clasificar histórico offline.";
+        }
+      } catch (_) {
+        if (el.maintenanceStatus) el.maintenanceStatus.textContent = "Error de red al clasificar histórico.";
+      } finally {
+        el.btnBackfillHistoryLanguages.disabled = false;
+      }
+    });
+  }
+
   el.btnLibrary.addEventListener("click", () => {
     setActiveMainView("library");
   });
@@ -4214,6 +4797,18 @@
       renderDrawerList();
     });
   }
+  if (el.btnInspectorUndo) {
+    el.btnInspectorUndo.addEventListener("click", () => {
+      executeUndoAction();
+    });
+  }
+  if (el.btnRefreshLibrary) {
+    el.btnRefreshLibrary.addEventListener("click", async () => {
+      clearRetainedEditedTracks();
+      await Promise.allSettled([checkServerHealth(), loadGenres(), refreshCatalog({ append: false })]);
+      renderBatchGenreBar();
+    });
+  }
   if (el.btnBatchClearSel) {
     el.btnBatchClearSel.addEventListener("click", () => {
       state.selectedTrackIds.clear();
@@ -4262,11 +4857,17 @@
   if (el.btnBatchRemoveGenres) {
     el.btnBatchRemoveGenres.addEventListener("click", () => applyBatchGenres("remove"));
   }
+  if (el.btnBatchApplyChanges) {
+    el.btnBatchApplyChanges.addEventListener("click", () => applyBatchChanges());
+  }
+  if (el.selectBatchLanguage) {
+    el.selectBatchLanguage.addEventListener("change", () => renderBatchGenreBar());
+  }
   if (el.btnBatchApplyLanguage && el.selectBatchLanguage) {
     el.btnBatchApplyLanguage.addEventListener("click", async () => {
       const trackIds = Array.from(state.selectedTrackIds);
-      const language = el.selectBatchLanguage.value || "unknown";
-      if (!trackIds.length) return;
+      const language = el.selectBatchLanguage.value || "";
+      if (!trackIds.length || !language) return;
       el.btnBatchApplyLanguage.disabled = true;
       try {
         const res = await fetch("/api/library/language", {
@@ -4275,34 +4876,42 @@
           body: JSON.stringify({ track_ids: trackIds, language }),
         });
         if (res.ok) {
-          const idSet = new Set(trackIds);
-          for (const pool of [state.tracks, state.libAllTracksCache, state.libEntityTracks]) {
-            for (const t of pool) {
-              if (idSet.has(t.track_id)) t.language = language;
-            }
+          const data = await res.json();
+          if (Array.isArray(data.previous_state) && data.previous_state.length) {
+            const cnt = data.previous_state.length;
+            pushUndoAction({
+              kind: "language",
+              label: `idioma en ${cnt} pista${cnt === 1 ? "" : "s"}`,
+              items: data.previous_state,
+            });
           }
-          for (const deck of [state.decks.A, state.decks.B]) {
-            if (deck.track && idSet.has(deck.track.track_id)) deck.track.language = language;
-          }
-          const cur = getCurrentTrack();
-          if (cur && idSet.has(cur.track_id)) {
-            renderLibraryNowPlaying(cur);
-          }
-          if (state.selectedLanguage) {
-            await refreshCatalog({ append: false });
-          } else {
-            renderDrawerList();
-          }
+
+          const updatedPayload = trackIds.map((tid) => ({ track_id: tid, language }));
+          applyTrackMutationsToPools(updatedPayload);
+
+          el.selectBatchLanguage.value = "";
           state.quickSelectionFilter = "";
           state.quickSelectionMessage = "";
+
+          const retainInPlace = markRetainedIfActive(trackIds);
+
           await Promise.allSettled([checkServerHealth(), loadGenres()]);
+          if (state.selectedLanguage && !retainInPlace) {
+            await refreshCatalog({ append: false });
+          } else {
+            syncSelectionWithVisibleTracks();
+            renderDrawerList();
+          }
           renderHomeCenter();
           if (window.DJUTA_MIX_STUDIO && typeof window.DJUTA_MIX_STUDIO.refreshCatalog === "function") {
             window.DJUTA_MIX_STUDIO.refreshCatalog();
           }
+          if (el.wrappedDrawer && !el.wrappedDrawer.classList.contains("hidden")) {
+            loadWrappedDashboard();
+          }
         }
       } catch (_) {}
-      el.btnBatchApplyLanguage.disabled = false;
+      renderBatchGenreBar();
     });
   }
   if (el.btnAutoTagLibrary) {
@@ -4330,15 +4939,30 @@
 
   let searchDebounce = null;
   el.searchInput.addEventListener("input", () => {
+    syncSearchClearButton();
     window.clearTimeout(searchDebounce);
     searchDebounce = window.setTimeout(() => {
+      clearRetainedEditedTracks();
       state.searchQuery = el.searchInput.value.trim();
       refreshCatalog({ append: false });
     }, 200);
   });
 
+  if (el.btnClearSearch) {
+    el.btnClearSearch.addEventListener("click", () => {
+      window.clearTimeout(searchDebounce);
+      if (el.searchInput) el.searchInput.value = "";
+      syncSearchClearButton();
+      clearRetainedEditedTracks();
+      state.searchQuery = "";
+      refreshCatalog({ append: false });
+      if (el.searchInput) el.searchInput.focus();
+    });
+  }
+
   if (el.filterArtist) {
     el.filterArtist.addEventListener("change", () => {
+      clearRetainedEditedTracks();
       state.selectedArtist = el.filterArtist.value;
       state.selectedAlbumId = null;
       refreshCatalog({ append: false });
@@ -4346,6 +4970,7 @@
   }
   if (el.filterAlbum) {
     el.filterAlbum.addEventListener("change", () => {
+      clearRetainedEditedTracks();
       state.selectedAlbum = el.filterAlbum.value;
       state.selectedAlbumId = null;
       refreshCatalog({ append: false });
@@ -4353,18 +4978,21 @@
   }
   if (el.filterCamelot) {
     el.filterCamelot.addEventListener("change", () => {
+      clearRetainedEditedTracks();
       state.selectedCamelot = el.filterCamelot.value;
       refreshCatalog({ append: false });
     });
   }
   if (el.filterLanguage) {
     el.filterLanguage.addEventListener("change", () => {
+      clearRetainedEditedTracks();
       state.selectedLanguage = el.filterLanguage.value;
       refreshCatalog({ append: false });
     });
   }
   if (el.filterSort) {
     el.filterSort.addEventListener("change", () => {
+      clearRetainedEditedTracks();
       state.selectedSort = el.filterSort.value || "title";
       refreshCatalog({ append: false });
     });
@@ -4498,8 +5126,9 @@
       const targetId = Number(trackId);
       if (!targetId) return;
       let idx = state.tracks.findIndex((t) => Number(t.track_id) === targetId);
-      if (idx < 0) {
-        let trackObj = state.libAllTracksCache.find((t) => Number(t.track_id) === targetId) || null;
+      let trackObj = idx >= 0 ? state.tracks[idx] : null;
+      if (!trackObj) {
+        trackObj = state.libAllTracksCache.find((t) => Number(t.track_id) === targetId) || null;
         if (!trackObj) {
           try {
             const res = await fetch(`/api/tracks/${encodeURIComponent(targetId)}`, { cache: "no-store" });
@@ -4511,10 +5140,11 @@
         if (!resolveTrackStreamUrl(trackObj)) return;
         state.tracks.unshift(trackObj);
         state.tracksTotal = Math.max(state.tracksTotal, state.tracks.length);
-        idx = 0;
       }
-      await loadTrackByIndex(idx, true, "clickrow");
+      await loadTrackObject(trackObj, true, "clickrow");
     },
+    playNextTrack: triggerSkipToIncoming,
+    playPrevTrack: triggerPreviousTrack,
     refreshHomeWrappedArtists() {
       loadHomeWrappedArtists();
     },

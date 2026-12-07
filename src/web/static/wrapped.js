@@ -8,13 +8,19 @@
     "#EC4899", // magenta
     "#10B981", // esmeralda
     "#A855F7", // violeta suave
+    "#FB7185", // coral
+    "#22D3EE", // turquesa
+    "#84CC16", // lima
   ];
 
   const LANG_LABELS = {
     es: "Español (ES)",
     en: "Inglés (EN)",
     pt: "Portugués (PT)",
+    it: "Italiano (IT)",
+    fr: "Francés (FR)",
     ja: "Japonés (JA)",
+    multi: "Multilingüe (MULTI)",
     instrumental: "Instrumental",
     unknown: "Sin clasificar",
   };
@@ -24,6 +30,7 @@
     scope: "all",
     rankingTab: "artists",
     activityTab: "monthly",
+    hideUnknownLanguage: true,
     exclusionsOpen: false,
     data: null,
     exclusions: { artists: [], tracks: [], total: 0 },
@@ -55,6 +62,9 @@
     top10List: document.getElementById("wrapped-top10-list"),
     chartGenres: document.getElementById("wrapped-chart-genres"),
     chartLanguages: document.getElementById("wrapped-chart-languages"),
+    langCoverage: document.getElementById("wrapped-lang-coverage"),
+    btnHideUnknownLang: document.getElementById("btn-wrapped-hide-unknown-lang"),
+    btnBackfillHistoryLang: document.getElementById("btn-wrapped-backfill-lang"),
     actMonthlyBtn: document.getElementById("wrapped-act-monthly"),
     actHourlyBtn: document.getElementById("wrapped-act-hourly"),
     activitySub: document.getElementById("wrapped-activity-sub"),
@@ -634,35 +644,96 @@
 
   function renderLanguageArcsSvg(data) {
     if (!el.chartLanguages) return;
-    const langs = (Array.isArray(data.language_distribution) ? data.language_distribution : []).slice(0, 6);
+    const rawLangs = Array.isArray(data.language_distribution) ? data.language_distribution : [];
+    const cov = data.language_coverage || (() => {
+      const totPlays = rawLangs.reduce((acc, x) => acc + Number(x.plays || 0), 0);
+      const unk = rawLangs.find((x) => x.language === "unknown");
+      const unkPlays = unk ? Number(unk.plays || 0) : 0;
+      const clsPlays = Math.max(0, totPlays - unkPlays);
+      const totTracks = rawLangs.reduce((acc, x) => acc + Number(x.track_count || 0), 0);
+      const unkTracks = unk ? Number(unk.track_count || 0) : 0;
+      const clsTracks = Math.max(0, totTracks - unkTracks);
+      return {
+        total_plays: totPlays,
+        classified_plays: clsPlays,
+        unclassified_plays: unkPlays,
+        coverage_pct: totPlays > 0 ? Math.round((clsPlays * 1000) / totPlays) / 10 : 0,
+        total_tracks: totTracks,
+        classified_tracks: clsTracks,
+        unclassified_tracks: unkTracks,
+        track_coverage_pct: totTracks > 0 ? Math.round((clsTracks * 1000) / totTracks) / 10 : 0,
+      };
+    })();
+
+    if (el.langCoverage) {
+      if (Number(cov.total_plays || 0) > 0) {
+        el.langCoverage.textContent =
+          `Cobertura: ${fmtDec(cov.coverage_pct || 0, 1)}% del historial clasificado · ${fmtInt(cov.unclassified_plays || 0)} reprod. sin clasificar`;
+      } else if (Number(cov.total_tracks || 0) > 0) {
+        el.langCoverage.textContent =
+          `Cobertura: ${fmtDec(cov.track_coverage_pct || 0, 1)}% del catálogo clasificado · ${fmtInt(cov.unclassified_tracks || 0)} pistas sin clasificar`;
+      } else {
+        el.langCoverage.textContent = "Arcos concéntricos por cuota de escucha";
+      }
+    }
+
+    if (el.btnHideUnknownLang) {
+      const includeUnknown = !state.hideUnknownLanguage;
+      el.btnHideUnknownLang.classList.toggle("is-active", includeUnknown);
+      el.btnHideUnknownLang.setAttribute("aria-pressed", includeUnknown ? "true" : "false");
+      el.btnHideUnknownLang.textContent = 'Incluir "Sin clasificar"';
+    }
+
+    let sourceLangs = rawLangs;
+    if (state.hideUnknownLanguage) {
+      if (Array.isArray(data.language_distribution_classified)) {
+        sourceLangs = data.language_distribution_classified;
+      } else {
+        const filtered = rawLangs.filter((x) => x.language !== "unknown");
+        const usePlays = filtered.some((x) => Number(x.plays || 0) > 0);
+        const denom = Math.max(
+          1,
+          filtered.reduce((acc, x) => acc + Number(usePlays ? (x.plays || 0) : (x.track_count || 0)), 0)
+        );
+        sourceLangs = filtered.map((x) => ({
+          ...x,
+          share_pct: Math.round(((Number(usePlays ? (x.plays || 0) : (x.track_count || 0)) * 1000) / denom)) / 10,
+        }));
+      }
+    }
+
+    const langs = sourceLangs.slice(0, 8);
     if (!langs.length) {
-      el.chartLanguages.innerHTML = `<div class="wrapped-empty-box">Sin distribución de idiomas disponible en este alcance.</div>`;
+      el.chartLanguages.innerHTML = state.hideUnknownLanguage
+        ? `<div class="wrapped-empty-box">No hay reproducciones con idioma clasificado todavía. Pulsa "Clasificar histórico" para etiquetarlas offline.</div>`
+        : `<div class="wrapped-empty-box">Sin distribución de idiomas disponible en este alcance.</div>`;
       return;
     }
 
     const cx = 148;
     const cy = 128;
     const maxAngleDeg = 285;
+    const ringStep = langs.length > 6 ? 11 : 14;
 
     const arcsHtml = langs
       .map((item, idx) => {
-        const r = 104 - idx * 14;
+        const r = 104 - idx * ringStep;
         if (r < 20) return "";
         const circ = 2 * Math.PI * r;
         const maxTrackLen = circ * (maxAngleDeg / 360);
         const pct = Math.max(0, Math.min(100, Number(item.share_pct || 0)));
         const fillLen = Math.max(4, maxTrackLen * (pct / 100));
-        const color = ACCENT_PALETTE[idx % ACCENT_PALETTE.length];
+        const color = item.language === "unknown" ? "#64748B" : ACCENT_PALETTE[idx % ACCENT_PALETTE.length];
         const label = LANG_LABELS[item.language] || String(item.language || "").toUpperCase();
 
         return `
           <g data-tip-title="${escapeHtml(label)}"
              data-tip-body="${fmtDec(pct, 1)}% · ${fmtInt(item.plays || 0)} reprod. · ${fmtDurationFromMin(item.minutes || 0)}">
-            <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="9"
+            <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="rgba(255,255,255,0.08)" stroke-width="${langs.length > 6 ? 7.5 : 9}"
               stroke-dasharray="${maxTrackLen.toFixed(2)} ${circ.toFixed(2)}"
               stroke-linecap="round"
               transform="rotate(-90 ${cx} ${cy})" />
-            <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-width="9"
+            <circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-width="${langs.length > 6 ? 7.5 : 9}"
               stroke-dasharray="${fillLen.toFixed(2)} ${circ.toFixed(2)}"
               stroke-linecap="round"
               transform="rotate(-90 ${cx} ${cy})" />
@@ -673,7 +744,7 @@
 
     const legendHtml = langs
       .map((item, idx) => {
-        const color = ACCENT_PALETTE[idx % ACCENT_PALETTE.length];
+        const color = item.language === "unknown" ? "#64748B" : ACCENT_PALETTE[idx % ACCENT_PALETTE.length];
         const label = LANG_LABELS[item.language] || String(item.language || "").toUpperCase();
         return `
           <span class="wrapped-legend-item">
@@ -684,11 +755,12 @@
       })
       .join("");
 
+    const centerSub = state.hideUnknownLanguage ? "Sobre clasificadas" : "Cuota total";
     el.chartLanguages.innerHTML = `
       <svg class="wrapped-chart-svg" viewBox="0 0 300 256" role="img" aria-label="Balance de idiomas">
         ${arcsHtml}
         <text x="${cx}" y="${cy - 4}" text-anchor="middle" fill="#FFFFFF" font-size="14" font-weight="800">${langs.length} idiomas</text>
-        <text x="${cx}" y="${cy + 14}" text-anchor="middle" fill="#F6B2BE" font-size="10" font-weight="600">Cuota total</text>
+        <text x="${cx}" y="${cy + 14}" text-anchor="middle" fill="#F6B2BE" font-size="10" font-weight="600">${centerSub}</text>
       </svg>
       <div class="wrapped-chart-legend">${legendHtml}</div>
     `;
@@ -1176,6 +1248,40 @@
         if (state.activityTab === key) return;
         state.activityTab = key;
         if (state.data) renderActivityWaveSvg(state.data);
+      });
+    }
+
+    if (el.btnHideUnknownLang) {
+      el.btnHideUnknownLang.addEventListener("click", () => {
+        state.hideUnknownLanguage = !state.hideUnknownLanguage;
+        if (state.data) renderLanguageArcsSvg(state.data);
+      });
+    }
+
+    if (el.btnBackfillHistoryLang) {
+      el.btnBackfillHistoryLang.addEventListener("click", async () => {
+        el.btnBackfillHistoryLang.disabled = true;
+        showStatus("Clasificando pistas históricas sin idioma (100 % offline)…", { sticky: true });
+        try {
+          const res = await fetch("/api/wrapped/backfill-history-languages", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ dry_run: false }),
+          });
+          if (!res.ok) {
+            showStatus(`No se pudo clasificar el histórico (HTTP ${res.status}).`, { isError: true });
+            return;
+          }
+          const summary = await res.json();
+          await refresh();
+          showStatus(
+            `Histórico clasificado offline: ${fmtInt(summary.updated || 0)} pistas (${fmtInt(summary.updated_by_artist || 0)} por artista, ${fmtInt(summary.updated_by_title || 0)} por título).`
+          );
+        } catch (_) {
+          showStatus("Error de red al clasificar el histórico.", { isError: true });
+        } finally {
+          el.btnBackfillHistoryLang.disabled = false;
+        }
       });
     }
 

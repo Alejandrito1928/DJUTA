@@ -118,7 +118,7 @@ CREATE TABLE IF NOT EXISTS tracks (
     duration_ms_canonical   INTEGER CHECK (duration_ms_canonical IS NULL OR duration_ms_canonical > 0),
     language_code           TEXT,                       -- ISO 639-1 ('en', 'es', 'ja', 'inst'...)
     language                TEXT NOT NULL DEFAULT 'unknown'
-                            CHECK (language IN ('es', 'en', 'pt', 'ja', 'instrumental', 'unknown')),
+                            CHECK (language IN ('es', 'en', 'pt', 'ja', 'it', 'fr', 'multi', 'instrumental', 'unknown')),
     cover_hash              TEXT REFERENCES cover_artworks(cover_hash) ON DELETE SET NULL,
     macro_genre_slug        TEXT REFERENCES macro_genres(macro_genre_slug) ON DELETE SET NULL,
     is_instrumental         INTEGER NOT NULL DEFAULT 0 CHECK (is_instrumental IN (0, 1)),
